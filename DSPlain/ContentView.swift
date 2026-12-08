@@ -266,65 +266,82 @@ struct WebView: UIViewRepresentable {
         return !(a.right < b.left - 4 || a.left > b.right + 4 || a.bottom < b.top - 4 || a.top > b.bottom + 4);
       }
 
+      var sendBtn = null;
+
+      function isAttach(el){
+        var files = document.querySelectorAll('input[type="file"]');
+        for (var i = 0; i < files.length; i++){ if (el.contains && el.contains(files[i])) return true; }
+        return false;
+      }
+
+      function sameRow(el, ta){
+        if (!ta) return true;
+        var tr = rect(ta), r = rect(el);
+        if (!tr || !r) return false;
+        return !(r.bottom < tr.top - 110 || r.top > tr.bottom + 95);
+      }
+
+      function remember(el){
+        var r = rect(el);
+        if (!r) return;
+        if (r.width < 18 || r.width > 84 || r.height < 18 || r.height > 84) return;
+        if (r.left < innerWidth * 0.5) return;
+        if (isAttach(el)) return;
+        sendBtn = el;
+      }
+
+      document.addEventListener('pointerup', function(e){
+        var t = e.target;
+        var hits = 0;
+        while (t && t !== document.body && hits < 5){
+          var r = rect(t);
+          if (r && r.width >= 18 && r.width <= 84 && r.height >= 18 && r.height <= 84){
+            if (sameRow(t, document.querySelector('textarea')) && !isAttach(t)) { remember(t); break; }
+          }
+          t = t.parentElement; hits++;
+        }
+      }, true);
+
       function findSend(){
         var ta = document.querySelector('textarea');
-        var tar = ta ? rect(ta) : null;
+        if (!ta) return null;
         var w = innerWidth;
-        var fileInputs = Array.prototype.slice.call(document.querySelectorAll('input[type="file"]'));
-        var fileRects = fileInputs.map(function(f){ return rect(f); });
 
-        function isAttach(el){
-          for (var i = 0; i < fileInputs.length; i++){
-            if (el.contains && el.contains(fileInputs[i])) return true;
-          }
-          var er = rect(el);
-          for (var j = 0; j < fileRects.length; j++){
-            if (overlaps(er, fileRects[j])) return true;
-          }
-          return false;
+        if (sendBtn && document.contains(sendBtn)){
+          var sr = rect(sendBtn);
+          if (sr && sr.width > 10 && sr.width < 96 && sr.height > 10 && sr.right > w * 0.6) return sendBtn;
+          sendBtn = null;
         }
 
         var all = document.querySelectorAll('button,[role="button"]');
-        // 1. 语义匹配
+
         for (var i = 0; i < all.length; i++){
           var el = all[i], r = rect(el);
           if (!r) continue;
           if (r.width < 12 || r.width > 96) continue;
+          if (!sameRow(el, ta)) continue;
           var s = (el.getAttribute('aria-label') || '') + ' ' + (el.getAttribute('title') || '') + ' ' + (el.getAttribute('data-testid') || '');
-          if (/发送|send/i.test(s) && !isAttach(el)) return el;
+          if (/发送|send/i.test(s) && !isAttach(el)){ sendBtn = el; return el; }
         }
 
-        // 2. 几何：与输入框垂直带重叠、靠右、非附件
         var cands = [];
         for (var k = 0; k < all.length; k++){
           var e2 = all[k], r2 = rect(e2);
           if (!r2) continue;
-          if (r2.width < 18 || r2.width > 84) continue;
-          if (r2.height < 18 || r2.height > 84) continue;
-          if (r2.left < w * 0.5) continue;
-          if (tar && !overlaps(r2, { top: tar.top - 90, bottom: tar.bottom + 70, left: 0, right: w })) continue;
+          if (r2.width < 20 || r2.width > 84 || r2.height < 20 || r2.height > 84) continue;
+          if (r2.left < w * 0.55) continue;
+          if (!sameRow(e2, ta)) continue;
           if (isAttach(e2)) continue;
+          if (!e2.querySelector('svg')) continue;
+          if (e2.getAttribute('aria-disabled') === 'true') continue;
           cands.push(e2);
         }
         if (cands.length){
           cands.sort(function(a,b){ return rect(b).right - rect(a).right; });
+          sendBtn = cands[0];
           return cands[0];
         }
-
-        // 3. 最右的任意小元素
-        var divs = document.querySelectorAll('div');
-        var best = null, bestRight = w * 0.6;
-        for (var d = 0; d < divs.length; d++){
-          var e3 = divs[d], r3 = rect(e3);
-          if (!r3) continue;
-          if (r3.width < 20 || r3.width > 76 || r3.height < 20 || r3.height > 76) continue;
-          if (r3.right < bestRight) continue;
-          if (isAttach(e3)) continue;
-          if (composerEl && !composerEl.contains(e3)) continue;
-          if (getComputedStyle(e3).cursor !== 'pointer' && !e3.querySelector('svg')) continue;
-          bestRight = r3.right; best = e3;
-        }
-        return best;
+        return null;
       }
 
       function press(el){
@@ -367,15 +384,20 @@ struct WebView: UIViewRepresentable {
       function onKey(e){
         if (e.isComposing || e.keyCode === 229) return;
         if (e.key !== 'Enter' && e.keyCode !== 13) return;
-        if (!isInput(e.target)) return;
-        var v = (e.target.value || '').trim();
+        var t = e.target;
+        if (!isInput(t)) return;
+        if (document.activeElement !== t) return;
+        var v = (t.value || '').trim();
         if (!v) return;
         var btn = findSend();
-        if (!btn){ toast('没找到发送按钮'); return; }
+        if (!btn) return;
         e.preventDefault();
         e.stopPropagation();
         press(btn);
         try{ window.webkit.messageHandlers.qx.postMessage('sent'); }catch(err){}
+        setTimeout(function(){
+          if ((t.value || '').trim() === v) toast('回车没发出去，请点右下角箭头');
+        }, 700);
       }
 
       document.addEventListener('keydown', onKey, true);
