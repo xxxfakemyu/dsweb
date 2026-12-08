@@ -5,7 +5,7 @@ import WebKit
 struct DSApp: App {
     var body: some Scene {
         WindowGroup {
-            RootView().preferredColorScheme(.dark)
+            RootView()
         }
     }
 }
@@ -13,16 +13,24 @@ struct DSApp: App {
 final class WebBox: ObservableObject {
     weak var web: WKWebView?
     @Published var error: String?
-    @Published var progress: Double = 0
     @Published var loading = true
+    @Published var title: String = "DeepSeek"
     private var obs: NSKeyValueObservation?
+    private var titleObs: NSKeyValueObservation?
 
     func attach(_ wv: WKWebView) {
         web = wv
         obs = wv.observe(\.estimatedProgress, options: [.new]) { [weak self] v, _ in
             DispatchQueue.main.async {
-                self?.progress = v.estimatedProgress
                 if v.estimatedProgress >= 1.0 { self?.loading = false }
+            }
+        }
+        titleObs = wv.observe(\.title, options: [.new]) { [weak self] v, _ in
+            DispatchQueue.main.async {
+                var t = v.title ?? ""
+                for s in [" - DeepSeek", "DeepSeek - ", " | DeepSeek"] { t = t.replacingOccurrences(of: s, with: "") }
+                t = t.trimmingCharacters(in: .whitespacesAndNewlines)
+                self?.title = t.isEmpty ? "DeepSeek" : t
             }
         }
     }
@@ -35,36 +43,81 @@ final class WebBox: ObservableObject {
 
     func saveURL() {
         if let u = web?.url?.absoluteString, u.contains("chat.deepseek.com") {
-            UserDefaults.standard.set(u, forKey: "qx.lastURL.v5")
+            UserDefaults.standard.set(u, forKey: "qx.lastURL.v6")
         }
+    }
+
+    func openHistory() {
+        web?.evaluateJavaScript("window.__qx5menu && window.__qx5menu();", completionHandler: nil)
+    }
+
+    func newChat() {
+        web?.evaluateJavaScript("window.__qx5new && window.__qx5new();", completionHandler: nil)
     }
 }
 
 struct RootView: View {
     @StateObject private var box = WebBox()
     @Environment(\.scenePhase) private var phase
+    @Environment(\.colorScheme) private var scheme
+
+    private var barColor: Color {
+        scheme == .dark ? Color(red: 0.102, green: 0.102, blue: 0.102) : Color(red: 0.929, green: 0.929, blue: 0.929)
+    }
+    private var textColor: Color {
+        scheme == .dark ? .white : Color(red: 0.07, green: 0.07, blue: 0.07)
+    }
+    private var pageColor: Color {
+        scheme == .dark ? Color(red: 0.067, green: 0.067, blue: 0.067) : Color(red: 0.929, green: 0.929, blue: 0.929)
+    }
 
     var body: some View {
-        ZStack {
-            Color(red: 0.067, green: 0.067, blue: 0.067).ignoresSafeArea()
-
-            WebView(box: box).ignoresSafeArea()
-
-            if box.loading { ProgressView().tint(.white) }
-
-            if box.error != nil {
-                VStack(spacing: 14) {
-                    Image(systemName: "wifi.exclamationmark").font(.system(size: 28)).foregroundColor(.gray)
-                    Text(box.error ?? "").font(.system(size: 13)).multilineTextAlignment(.center).foregroundColor(.white)
-                    Button("重试") { box.reload() }
-                        .buttonStyle(.borderedProminent)
-                        .tint(Color(red: 0.027, green: 0.757, blue: 0.376))
+        VStack(spacing: 0) {
+            ZStack {
+                barColor
+                HStack(spacing: 0) {
+                    Button { box.openHistory() } label: {
+                        Image(systemName: "line.3.horizontal")
+                            .font(.system(size: 19, weight: .semibold))
+                            .frame(width: 52, height: 44)
+                    }
+                    Spacer(minLength: 0)
+                    Text(box.title)
+                        .font(.system(size: 17, weight: .semibold))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .padding(.horizontal, 4)
+                    Spacer(minLength: 0)
+                    Button { box.newChat() } label: {
+                        Image(systemName: "square.and.pencil")
+                            .font(.system(size: 19, weight: .semibold))
+                            .frame(width: 52, height: 44)
+                    }
                 }
-                .padding(22)
-                .background(RoundedRectangle(cornerRadius: 16).fill(Color(white: 0.12)))
-                .padding(34)
+                .foregroundColor(textColor)
+            }
+            .frame(height: 44)
+            .overlay(Rectangle().frame(height: 0.5).foregroundColor(Color(white: scheme == .dark ? 0.25 : 0.82)), alignment: .bottom)
+
+            ZStack {
+                pageColor
+                WebView(box: box)
+                if box.loading { ProgressView().tint(scheme == .dark ? .white : .gray) }
+                if box.error != nil {
+                    VStack(spacing: 14) {
+                        Image(systemName: "wifi.exclamationmark").font(.system(size: 28)).foregroundColor(.gray)
+                        Text(box.error ?? "").font(.system(size: 13)).multilineTextAlignment(.center).foregroundColor(textColor)
+                        Button("重试") { box.reload() }
+                            .buttonStyle(.borderedProminent)
+                            .tint(Color(red: 0.027, green: 0.757, blue: 0.376))
+                    }
+                    .padding(22)
+                    .background(RoundedRectangle(cornerRadius: 16).fill(scheme == .dark ? Color(white: 0.12) : .white))
+                    .padding(34)
+                }
             }
         }
+        .background(barColor.ignoresSafeArea(edges: .top))
         .onChange(of: phase) { newPhase in
             if newPhase != .active { box.saveURL() }
         }
@@ -78,98 +131,206 @@ struct WebView: UIViewRepresentable {
 
     static let js = #"""
     (function(){
-      if (window.__qx5) { window.__qx5ref && window.__qx5ref(); return; }
+      if (window.__qx5){ window.__qx5ref && window.__qx5ref(); return; }
       window.__qx5 = true;
 
-      var TOP = window.__QX_TOP || 0;
-      var BOT = window.__QX_BOT || 0;
-      var GREEN = '#07C160';
-      var MYBUBBLE = '#2E7D54';
-      var BAR = '#1A1A1A';
-      var LINE = '#2A2A2A';
+      var DARK = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+      var P = DARK ? {
+        page: '#111111', bar: '#1A1A1A', mine: '#2E7D54', other: '#2C2C2C',
+        input: '#2C2C2C', composer: '#1A1A1A', text: '#E8E8E8', dot: '#2A2A2A'
+      } : {
+        page: '#EDEDED', bar: '#EDEDED', mine: '#95EC69', other: '#FFFFFF',
+        input: '#FFFFFF', composer: '#F7F7F7', text: '#111111', dot: '#DCDCDC'
+      };
 
       function set(el, k, v){
         if(!el) return;
         try{ if (el.style.getPropertyValue(k) !== v) el.style.setProperty(k, v, 'important'); }catch(e){}
       }
       function setMany(el, obj){ if(!el) return; for (var k in obj) set(el, k, obj[k]); }
+      function rect(el){ try{ return el.getBoundingClientRect(); }catch(e){ return null; } }
 
-      var headerEl = null, headerLocked = false;
+      /* ---------- 全局样式 ---------- */
+      try{
+        var st = document.createElement('style');
+        st.id = 'qx5-css';
+        st.textContent = [
+          'html,body{background:' + P.page + ' !important;}',
+          'body{-webkit-text-size-adjust:100%;}',
+          'textarea{background:' + P.input + ' !important;color:' + P.text + ' !important;border-radius:14px !important;padding:9px 12px !important;border:none !important;font-size:15px !important;}',
+          '.ds-markdown{background:' + P.other + ' !important;color:' + P.text + ' !important;border-radius:14px !important;padding:10px 12px !important;margin:6px 0 !important;max-width:84% !important;font-size:15px !important;line-height:1.6 !important;}',
+          '.ds-markdown *{color:' + P.text + ' !important;}',
+          '.ds-markdown code{background:' + (DARK ? '#242424' : '#F0F0F0') + ' !important;}',
+          '::-webkit-scrollbar{display:none;}'
+        ].join('\n');
+        document.head.appendChild(st);
+      }catch(e){}
 
+      /* ---------- 找顶部原网页 header 并隐藏 ---------- */
       function findHeader(){
         var w = innerWidth, best = null, bestH = 0;
         var all = document.querySelectorAll('div,header');
         for (var i = 0; i < all.length; i++){
-          var el = all[i], r = el.getBoundingClientRect();
-          if (r.width < w * 0.85 || r.top > 3) continue;
-          if (r.height < 34 || r.height > 130) continue;
+          var el = all[i], r = rect(el);
+          if (!r) continue;
+          if (r.width < w * 0.88 || r.top > 4) continue;
+          if (r.height < 34 || r.height > 120) continue;
           if (r.height > bestH){ bestH = r.height; best = el; }
         }
         return best;
       }
 
-      function findComposer(){
-        var w = innerWidth, h = innerHeight, best = null, bestTop = 1e9;
-        var all = document.querySelectorAll('div,form');
+      var headerEl = null, headerLocked = false, menuBtn = null;
+
+      function findMenu(header){
+        if (!header) return null;
+        var w = innerWidth;
+        var all = header.querySelectorAll('button,[role="button"],div');
+        var best = null, bestLeft = 1e9;
         for (var i = 0; i < all.length; i++){
-          var el = all[i], r = el.getBoundingClientRect();
-          if (r.width < w * 0.8) continue;
-          if (r.bottom < h - 280) continue;
-          if (r.height < 70 || r.height > 320) continue;
-          if (!el.querySelector('textarea')) continue;
-          if (r.top < bestTop){ bestTop = r.top; best = el; }
+          var el = all[i], r = rect(el);
+          if (!r) continue;
+          if (r.width < 16 || r.width > 70 || r.height < 16 || r.height > 70) continue;
+          if (r.left > w * 0.22) continue;
+          if (r.left < bestLeft){ bestLeft = r.left; best = el; }
+        }
+        return best;
+      }
+
+      function hideHeader(){
+        if (!headerLocked){ headerEl = findHeader(); }
+        if (!headerEl) return;
+        headerLocked = true;
+        menuBtn = menuBtn || findMenu(headerEl);
+        set(headerEl, 'display', 'none');
+      }
+
+      window.__qx5menu = function(){
+        var b = menuBtn || findMenu(headerEl || findHeader());
+        if (b) press(b);
+      };
+      window.__qx5new = function(){ location.href = 'https://chat.deepseek.com/'; };
+
+      /* ---------- 输入区 ---------- */
+      function findComposer(){
+        var ta = document.querySelector('textarea');
+        if (!ta) return null;
+        var best = ta.parentElement, p = ta;
+        for (var i = 0; i < 6 && p; i++){
+          p = p.parentElement;
+          if (!p) break;
+          var r = rect(p);
+          if (!r) continue;
+          if (r.width >= innerWidth * 0.85 && r.height >= 56 && r.height <= 360 && r.top > innerHeight * 0.35) best = p;
         }
         return best;
       }
       var composerEl = null;
 
-      function paintHeader(){
-        if (!headerLocked){ headerEl = findHeader(); }
-        if (!headerEl) return;
-        headerLocked = true;
-        setMany(headerEl, {
-          'background-color': GREEN,
-          'background-image': 'none',
-          'padding-top': (TOP + 2) + 'px',
-          'height': (TOP + 52) + 'px',
-          'box-shadow': 'none',
-          'backdrop-filter': 'none',
-          '-webkit-backdrop-filter': 'none',
-          'border-bottom': 'none'
-        });
-      }
-
       function paintComposer(){
-        if (!composerEl) composerEl = findComposer();
+        composerEl = findComposer();
         if (!composerEl) return;
         setMany(composerEl, {
-          'background-color': BAR,
+          'background-color': P.composer,
           'background-image': 'none',
-          'padding-bottom': BOT + 'px',
-          'border-top': '0.5px solid ' + LINE
+          '-webkit-backdrop-filter': 'none',
+          'backdrop-filter': 'none',
+          'border-top': '0.5px solid ' + P.dot
         });
       }
 
-      function paintBubbles(){
+      /* ---------- 气泡 ---------- */
+      function paintOwnBubbles(){
         var w = innerWidth;
         var all = document.querySelectorAll('div');
         for (var i = 0; i < all.length; i++){
-          var el = all[i], r = el.getBoundingClientRect();
-          if (r.width < 24 || r.width > w * 0.82) continue;
-          if (r.height < 20) continue;
+          var el = all[i], r = rect(el);
+          if (!r) continue;
+          if (r.width < 24 || r.width > w * 0.84) continue;
+          if (r.height < 18) continue;
           if (composerEl && composerEl.contains(el)) continue;
+          if (el.className && String(el.className).indexOf('ds-markdown') >= 0) continue;
           var cs = getComputedStyle(el);
           if (cs.borderTopLeftRadius === '0px') continue;
           var bg = cs.backgroundColor;
           if (!bg || bg === 'rgba(0, 0, 0, 0)' || bg === 'transparent') continue;
           if (r.left + r.width / 2 < w * 0.5) continue;
-          set(el, 'background-color', MYBUBBLE);
+          set(el, 'background-color', P.mine);
+          set(el, 'color', DARK ? '#FFFFFF' : '#111111');
         }
+      }
+
+      /* ---------- 发送按钮 ---------- */
+      function overlaps(a, b){
+        if (!a || !b) return false;
+        return !(a.right < b.left - 4 || a.left > b.right + 4 || a.bottom < b.top - 4 || a.top > b.bottom + 4);
+      }
+
+      function findSend(){
+        var ta = document.querySelector('textarea');
+        var tar = ta ? rect(ta) : null;
+        var w = innerWidth;
+        var fileInputs = Array.prototype.slice.call(document.querySelectorAll('input[type="file"]'));
+        var fileRects = fileInputs.map(function(f){ return rect(f); });
+
+        function isAttach(el){
+          for (var i = 0; i < fileInputs.length; i++){
+            if (el.contains && el.contains(fileInputs[i])) return true;
+          }
+          var er = rect(el);
+          for (var j = 0; j < fileRects.length; j++){
+            if (overlaps(er, fileRects[j])) return true;
+          }
+          return false;
+        }
+
+        var all = document.querySelectorAll('button,[role="button"]');
+        // 1. 语义匹配
+        for (var i = 0; i < all.length; i++){
+          var el = all[i], r = rect(el);
+          if (!r) continue;
+          if (r.width < 12 || r.width > 96) continue;
+          var s = (el.getAttribute('aria-label') || '') + ' ' + (el.getAttribute('title') || '') + ' ' + (el.getAttribute('data-testid') || '');
+          if (/发送|send/i.test(s) && !isAttach(el)) return el;
+        }
+
+        // 2. 几何：与输入框垂直带重叠、靠右、非附件
+        var cands = [];
+        for (var k = 0; k < all.length; k++){
+          var e2 = all[k], r2 = rect(e2);
+          if (!r2) continue;
+          if (r2.width < 18 || r2.width > 84) continue;
+          if (r2.height < 18 || r2.height > 84) continue;
+          if (r2.left < w * 0.5) continue;
+          if (tar && !overlaps(r2, { top: tar.top - 90, bottom: tar.bottom + 70, left: 0, right: w })) continue;
+          if (isAttach(e2)) continue;
+          cands.push(e2);
+        }
+        if (cands.length){
+          cands.sort(function(a,b){ return rect(b).right - rect(a).right; });
+          return cands[0];
+        }
+
+        // 3. 最右的任意小元素
+        var divs = document.querySelectorAll('div');
+        var best = null, bestRight = w * 0.6;
+        for (var d = 0; d < divs.length; d++){
+          var e3 = divs[d], r3 = rect(e3);
+          if (!r3) continue;
+          if (r3.width < 20 || r3.width > 76 || r3.height < 20 || r3.height > 76) continue;
+          if (r3.right < bestRight) continue;
+          if (isAttach(e3)) continue;
+          if (composerEl && !composerEl.contains(e3)) continue;
+          if (getComputedStyle(e3).cursor !== 'pointer' && !e3.querySelector('svg')) continue;
+          bestRight = r3.right; best = e3;
+        }
+        return best;
       }
 
       function press(el){
         if (!el) return;
-        var r = el.getBoundingClientRect();
+        var r = rect(el);
+        if (!r) return;
         var cx = r.left + r.width / 2, cy = r.top + r.height / 2;
         var seq = ['pointerdown','mousedown','pointerup','mouseup','click'];
         for (var i = 0; i < seq.length; i++){
@@ -186,70 +347,17 @@ struct WebView: UIViewRepresentable {
         }
       }
 
-      function findSend(){
-        var comp = composerEl || findComposer() || document.body;
-        var w = innerWidth;
-
-        var byLabel = comp.querySelectorAll('button,[role="button"]');
-        for (var i = 0; i < byLabel.length; i++){
-          var el = byLabel[i];
-          var s = (el.getAttribute('aria-label') || '') + ' ' + (el.getAttribute('title') || '') + ' ' + (el.getAttribute('data-testid') || '');
-          var r = el.getBoundingClientRect();
-          if (r.width < 12 || r.width > 90) continue;
-          if (/发送|send/i.test(s)) return el;
-        }
-
-        var files = comp.querySelectorAll('input[type="file"]');
-        if (files.length){
-          var f = files[0], attach = null, p = f;
-          while (p && p !== comp.parentElement){
-            if (p.getAttribute && (p.tagName === 'BUTTON' || p.getAttribute('role') === 'button')){ attach = p; break; }
-            p = p.parentElement;
-          }
-          if (!attach) attach = f.parentElement;
-          var row = attach.parentElement;
-          if (row){
-            var ar = attach.getBoundingClientRect();
-            var best = null, bestRight = 0;
-            for (var k = 0; k < row.children.length; k++){
-              var ch = row.children[k];
-              if (ch === attach) continue;
-              var cr = ch.getBoundingClientRect();
-              if (cr.width < 16 || cr.width > 90 || cr.height < 16 || cr.height > 90) continue;
-              if (cr.left < ar.right - 8) continue;
-              if (cr.right > bestRight){ bestRight = cr.right; best = ch; }
-            }
-            if (best && bestRight > w * 0.5) return best;
-          }
-        }
-
-        var cands = [], all = comp.querySelectorAll('button,[role="button"]');
-        for (var j = 0; j < all.length; j++){
-          var e2 = all[j], rr = e2.getBoundingClientRect();
-          if (rr.width < 14 || rr.width > 80 || rr.height < 14 || rr.height > 80) continue;
-          if (rr.left < w * 0.55) continue;
-          if (e2.querySelector('input[type="file"]')) continue;
-          cands.push(e2);
-        }
-        if (cands.length){
-          cands.sort(function(a,b){ return b.getBoundingClientRect().right - a.getBoundingClientRect().right; });
-          return cands[0];
-        }
-        return null;
-      }
-
       var toastEl = null;
       function toast(msg){
         if (toastEl) toastEl.remove();
         toastEl = document.createElement('div');
         toastEl.textContent = msg;
-        toastEl.style.cssText = 'position:fixed;left:50%;bottom:130px;transform:translateX(-50%);background:rgba(0,0,0,.85);color:#fff;font:14px -apple-system;padding:9px 16px;border-radius:18px;z-index:99999;pointer-events:none';
+        toastEl.style.cssText = 'position:fixed;left:50%;bottom:140px;transform:translateX(-50%);max-width:78vw;text-align:center;background:rgba(0,0,0,.85);color:#fff;font:13px -apple-system;padding:9px 16px;border-radius:18px;z-index:99999;pointer-events:none';
         document.body.appendChild(toastEl);
-        setTimeout(function(){ if (toastEl){ toastEl.style.opacity = '0'; } }, 1400);
-        setTimeout(function(){ if (toastEl){ toastEl.remove(); toastEl = null; } }, 1800);
+        setTimeout(function(){ if (toastEl){ toastEl.remove(); toastEl = null; } }, 2000);
       }
 
-      function isComposerInput(t){
+      function isInput(t){
         if (!t) return false;
         if (t.tagName === 'TEXTAREA') return true;
         if (t.tagName === 'INPUT' && (t.type === 'text' || t.type === 'search' || !t.type)) return true;
@@ -259,26 +367,27 @@ struct WebView: UIViewRepresentable {
       function onKey(e){
         if (e.isComposing || e.keyCode === 229) return;
         if (e.key !== 'Enter' && e.keyCode !== 13) return;
-        if (!isComposerInput(e.target)) return;
-        var v = e.target.value || '';
-        if (!v.trim()) return;
+        if (!isInput(e.target)) return;
+        var v = (e.target.value || '').trim();
+        if (!v) return;
         var btn = findSend();
-        if (!btn){ toast('没找到发送按钮，请点右下角箭头'); return; }
+        if (!btn){ toast('没找到发送按钮'); return; }
         e.preventDefault();
         e.stopPropagation();
         press(btn);
         try{ window.webkit.messageHandlers.qx.postMessage('sent'); }catch(err){}
       }
 
-      window.__qx5ref = function(){ paintHeader(); paintComposer(); paintBubbles(); };
       document.addEventListener('keydown', onKey, true);
+
+      window.__qx5ref = function(){ hideHeader(); paintComposer(); paintOwnBubbles(); };
 
       var tries = 0;
       (function tick(){
         tries++;
-        paintHeader();
+        hideHeader();
         paintComposer();
-        paintBubbles();
+        paintOwnBubbles();
         if (tries < 40) setTimeout(tick, 600);
       })();
 
@@ -286,7 +395,7 @@ struct WebView: UIViewRepresentable {
       try{
         var mo = new MutationObserver(function(){
           clearTimeout(pending);
-          pending = setTimeout(function(){ paintHeader(); paintComposer(); paintBubbles(); }, 400);
+          pending = setTimeout(function(){ hideHeader(); paintComposer(); paintOwnBubbles(); }, 350);
         });
         mo.observe(document.body, {childList:true, subtree:true});
       }catch(e){}
@@ -316,8 +425,6 @@ struct WebView: UIViewRepresentable {
         wv.uiDelegate = context.coordinator
         wv.allowsBackForwardNavigationGestures = true
         wv.isOpaque = false
-        wv.backgroundColor = UIColor(red: 0.067, green: 0.067, blue: 0.067, alpha: 1)
-        wv.scrollView.backgroundColor = UIColor(red: 0.067, green: 0.067, blue: 0.067, alpha: 1)
         wv.scrollView.contentInsetAdjustmentBehavior = .never
 
         let refresh = UIRefreshControl()
@@ -327,7 +434,7 @@ struct WebView: UIViewRepresentable {
 
         box.attach(wv)
 
-        let saved = UserDefaults.standard.string(forKey: "qx.lastURL.v5")
+        let saved = UserDefaults.standard.string(forKey: "qx.lastURL.v6")
         let url = (saved != nil && saved!.contains("chat.deepseek.com")) ? saved! : "https://chat.deepseek.com/"
         wv.load(URLRequest(url: URL(string: url)!))
         return wv
@@ -355,7 +462,7 @@ struct WebView: UIViewRepresentable {
                 }
             } else if s.hasPrefix("url:") {
                 let u = String(s.dropFirst(4))
-                UserDefaults.standard.set(u, forKey: "qx.lastURL.v5")
+                UserDefaults.standard.set(u, forKey: "qx.lastURL.v6")
             }
         }
 
@@ -364,13 +471,8 @@ struct WebView: UIViewRepresentable {
                 self.box.loading = false
                 self.box.error = nil
             }
-            if let u = webView.url?.absoluteString { UserDefaults.standard.set(u, forKey: "qx.lastURL.v5") }
-
-            let win = webView.window
-            let top = Double(win?.safeAreaInsets.top ?? 47)
-            let bot = Double(win?.safeAreaInsets.bottom ?? 34)
-            let pre = "window.__QX_TOP=\(top);window.__QX_BOT=\(bot);"
-            webView.evaluateJavaScript(pre + WebView.js, completionHandler: nil)
+            if let u = webView.url?.absoluteString { UserDefaults.standard.set(u, forKey: "qx.lastURL.v6") }
+            webView.evaluateJavaScript(WebView.js, completionHandler: nil)
         }
 
         func webView(_ webView: WKWebView,
