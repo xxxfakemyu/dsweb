@@ -1,0 +1,55 @@
+name: build-ipa
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show Xcode
+        run: xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate project
+        run: xcodegen generate && ls -la
+
+      - name: Build (unsigned)
+        run: |
+          xcodebuild \
+            -project GPTWeb.xcodeproj \
+            -scheme GPTWeb \
+            -sdk iphoneos \
+            -configuration Release \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            ONLY_ACTIVE_ARCH=NO \
+            -quiet
+
+      - name: Package ipa
+        run: |
+          APP_PATH=$(find build/Build/Products -maxdepth 4 -name "*.app" | head -n 1)
+          echo "APP: $APP_PATH"
+          rm -rf Payload GPTWeb-unsigned.ipa
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+          zip -qry GPTWeb-unsigned.ipa Payload
+          ls -lh GPTWeb-unsigned.ipa
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: GPTWeb-ipa
+          path: GPTWeb-unsigned.ipa
+          retention-days: 7
