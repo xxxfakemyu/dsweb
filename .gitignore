@@ -1,5 +1,4 @@
 build/
 DerivedData/
-*.xcuserstate
 Payload/
 *.ipa

@@ -94,7 +94,7 @@ struct WebView: UIViewRepresentable {
         refresh.addTarget(context.coordinator, action: #selector(Coordinator.pulled), for: .valueChanged)
         wv.scrollView.refreshControl = refresh
 
-        wv.load(URLRequest(url: URL(string: "https://chatgpt.com/")!))
+        wv.load(URLRequest(url: URL(string: "https://chat.deepseek.com/")!))
         box.attach(wv)
         return wv
     }
