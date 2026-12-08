@@ -65,7 +65,7 @@ struct RootView: View {
                 .padding(34)
             }
         }
-        .onChange(of: phase) { _, newPhase in
+        .onChange(of: phase) { newPhase in
             if newPhase != .active { box.saveURL() }
         }
     }
