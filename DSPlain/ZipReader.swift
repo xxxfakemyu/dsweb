@@ -1,4 +1,5 @@
 import Foundation
+import PDFKit
 import Compression
 
 struct ZipEntry {
@@ -121,6 +122,53 @@ enum AttachmentLoader {
         let mime: String
     }
 
+    static let officeExtensions: Set<String> = ["docx", "xlsx", "pptx", "pdf"]
+
+    static func officeText(_ data: Data, ext: String) -> String {
+        if ext == "pdf" {
+            guard let doc = PDFDocument(data: data) else { return "" }
+            var out = ""
+            for i in 0..<doc.pageCount {
+                if let page = doc.page(at: i), let t = page.string { out += t + "\n" }
+                if out.count > 40_000 { break }
+            }
+            return out
+        }
+        guard let entries = try? ZipReader.unzip(data) else { return "" }
+        var names: [String] = []
+        switch ext {
+        case "docx": names = ["word/document.xml"]
+        case "xlsx": names = ["xl/sharedStrings.xml"]
+        case "pptx": names = entries.map { $0.name }.filter { $0.hasPrefix("ppt/slides/slide") }.sorted()
+        default: names = []
+        }
+        var parts: [String] = []
+        for e in entries where names.contains(e.name) || (ext == "pptx" && names.contains(e.name)) {
+            parts.append(stripXML(String(data: e.data, encoding: .utf8) ?? ""))
+        }
+        return parts.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func stripXML(_ xml: String) -> String {
+        var s = xml
+        s = s.replacingOccurrences(of: "<w:p", with: "\n<w:p")
+        s = s.replacingOccurrences(of: "<a:p", with: "\n<a:p")
+        s = s.replacingOccurrences(of: "<si>", with: "\n")
+        var out = ""
+        var inTag = false
+        for ch in s {
+            if ch == "<" { inTag = true; continue }
+            if ch == ">" { inTag = false; continue }
+            if !inTag { out.append(ch) }
+        }
+        out = out.replacingOccurrences(of: "&amp;", with: "&")
+            .replacingOccurrences(of: "&lt;", with: "<")
+            .replacingOccurrences(of: "&gt;", with: ">")
+            .replacingOccurrences(of: "&quot;", with: "\"")
+        let lines = out.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        return lines.joined(separator: "\n")
+    }
+
     static func load(url: URL) throws -> Result {
         guard url.startAccessingSecurityScopedResource() else { throw LoadError.unsupported }
         defer { url.stopAccessingSecurityScopedResource() }
@@ -138,9 +186,9 @@ enum AttachmentLoader {
 
             for e in entries {
                 let innerExt = (e.name as NSString).pathExtension.lowercased()
-                guard textExtensions.contains(innerExt) else { continue }
-                guard e.data.count < 2_000_000 else { continue }
-                let txt = decodeText(e.data)
+                guard textExtensions.contains(innerExt) || officeExtensions.contains(innerExt) else { continue }
+                guard e.data.count < 3_000_000 else { continue }
+                let txt = officeExtensions.contains(innerExt) ? officeText(e.data, ext: innerExt) : decodeText(e.data)
                 let trimmed = txt.trimmingCharacters(in: .whitespacesAndNewlines)
                 if trimmed.isEmpty { continue }
                 let piece = "\n===== \(e.name) =====\n" + String(trimmed.prefix(20_000))
@@ -156,6 +204,17 @@ enum AttachmentLoader {
                           label: name,
                           detail: "\(files) 个文本文件 · 约 \(max(1, used / 500)) 字",
                           raw: nil, fileName: name, mime: "application/zip")
+        }
+
+        if officeExtensions.contains(ext) {
+            let txt = officeText(data, ext: ext)
+            let trimmed = txt.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { throw LoadError.empty }
+            let body = String(trimmed.prefix(40_000))
+            return Result(text: "这是文件 \(name) 的文字内容：\n" + body,
+                          label: name,
+                          detail: "约 \(max(1, body.count / 500)) 字",
+                          raw: nil, fileName: name, mime: mimeType(for: ext))
         }
 
         if textExtensions.contains(ext) {

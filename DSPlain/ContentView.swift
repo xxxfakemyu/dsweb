@@ -634,26 +634,29 @@ struct NativeChatView: View {
     @ViewBuilder
     private func row(_ m: Msg) -> some View {
         if m.role == 0 {
-            HStack(alignment: .bottom, spacing: 5) {
+            HStack {
                 Spacer(minLength: 40)
-                VStack(alignment: .trailing, spacing: 1) {
-                    Text(timeText(for: m)).font(theme.font(10.5)).foregroundColor(Color(white: 0.55))
-                    Text(store.readIDs.contains(m.id) ? "✓✓" : "✓")
-                        .font(.system(size: 11, weight: .semibold))
-                        .kerning(-1.6)
-                        .foregroundColor(store.readIDs.contains(m.id) ? Color(hex: "#53BDEB") : Color(white: 0.55))
-                }
-                .padding(.bottom, 3)
+                HStack(alignment: .bottom, spacing: 5) {
+                    VStack(alignment: .trailing, spacing: 1) {
+                        Text(timeText(for: m)).font(theme.font(10.5)).foregroundColor(Color(white: 0.55))
+                        Text(store.readIDs.contains(m.id) ? "✓✓" : "✓")
+                            .font(.system(size: 11, weight: .semibold))
+                            .kerning(-1.6)
+                            .foregroundColor(store.readIDs.contains(m.id) ? Color(hex: "#53BDEB") : Color(white: 0.55))
+                    }
+                    .padding(.bottom, 3)
+                    .fixedSize()
 
-                Text(m.text)
-                    .font(theme.font(15.5))
-                    .foregroundColor(theme.myText)
-                    .padding(.horizontal, 13)
-                    .padding(.vertical, 9)
-                    .padding(.trailing, 4)
-                    .background(bubbleBackground(mine: true))
-                    .clipShape(BubbleShape(mine: true))
-                    .frame(maxWidth: UIScreen.main.bounds.width * 0.74, alignment: .trailing)
+                    Text(m.text)
+                        .font(theme.font(15.5))
+                        .foregroundColor(theme.myText)
+                        .padding(.horizontal, 13)
+                        .padding(.vertical, 9)
+                        .padding(.trailing, 4)
+                        .background(bubbleBackground(mine: true))
+                        .clipShape(BubbleShape(mine: true))
+                }
+                .frame(maxWidth: UIScreen.main.bounds.width * 0.8, alignment: .trailing)
             }
         } else if m.role == 2 {
             thinkRow(m)
@@ -667,9 +670,9 @@ struct NativeChatView: View {
                     .padding(.leading, 4)
                     .background(bubbleBackground(mine: false))
                     .clipShape(BubbleShape(mine: false))
-                    .frame(maxWidth: UIScreen.main.bounds.width * 0.74, alignment: .leading)
                 Spacer(minLength: 40)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
