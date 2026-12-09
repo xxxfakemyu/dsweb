@@ -45,16 +45,13 @@ final class Theme: ObservableObject {
     @Published var fontName: String?
 
     init() {
-        func load(_ key: String, _ def: String) -> Color {
-            Color(hex: d.string(forKey: key) ?? def)
-        }
-        topBar = load("th.top", "#141414")
-        bottomBar = load("th.bottom", "#141414")
-        pageBg = load("th.page", "#111111")
-        myBubble = load("th.mine", "#25C25A")
-        aiBubble = load("th.ai", "#1F1F1F")
-        myText = load("th.mineText", "#FFFFFF")
-        aiText = load("th.aiText", "#E9E9E9")
+        topBar = Color(hex: UserDefaults.standard.string(forKey: "th.top") ?? "#141414")
+        bottomBar = Color(hex: UserDefaults.standard.string(forKey: "th.bottom") ?? "#141414")
+        pageBg = Color(hex: UserDefaults.standard.string(forKey: "th.page") ?? "#111111")
+        myBubble = Color(hex: UserDefaults.standard.string(forKey: "th.mine") ?? "#25C25A")
+        aiBubble = Color(hex: UserDefaults.standard.string(forKey: "th.ai") ?? "#1F1F1F")
+        myText = Color(hex: UserDefaults.standard.string(forKey: "th.mineText") ?? "#FFFFFF")
+        aiText = Color(hex: UserDefaults.standard.string(forKey: "th.aiText") ?? "#E9E9E9")
         bgOpacity = d.object(forKey: "th.bgOpacity") as? Double ?? 0.25
         fontName = d.string(forKey: "th.font")
         if let fn = fontName { Self.registerBundledFont(named: fn) }
