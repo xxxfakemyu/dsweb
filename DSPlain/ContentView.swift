@@ -40,6 +40,8 @@ final class ChatStore: ObservableObject {
     @Published var attachmentName: String?
     @Published var attachmentMime: String?
 
+    @Published var stamps: [String: Date] = [:]
+    @Published var readIDs: Set<String> = []
     @Published var topics: [Topic] = []
     @Published var topicsLoading = false
     @Published var persona: String = UserDefaults.standard.string(forKey: "qx.persona") ?? "" {
@@ -152,6 +154,14 @@ final class ChatStore: ObservableObject {
                 }
                 if t.isEmpty { continue }
                 items.append(Msg(id: "\(i)-\(role)", role: role, text: t))
+            }
+
+            let now = Date()
+            for m in items where self.stamps[m.id] == nil { self.stamps[m.id] = now }
+            if let lastAI = items.lastIndex(where: { $0.role == 1 }) {
+                for (i, m) in items.enumerated() where m.role == 0 && i < lastAI {
+                    self.readIDs.insert(m.id)
+                }
             }
 
             let sig = items.map { "\($0.role)|\($0.text.count)|\($0.text.prefix(24))" }.joined(separator: "§")
@@ -351,6 +361,30 @@ struct RootView: View {
     }
 }
 
+struct BubbleShape: Shape {
+    var mine: Bool
+    func path(in rect: CGRect) -> Path {
+        let r: CGFloat = 12
+        let tail: CGFloat = 6
+        var p = Path()
+        let body = CGRect(x: mine ? 0 : tail, y: 0,
+                          width: max(0, rect.width - tail), height: rect.height)
+        p.addRoundedRect(in: body, cornerSize: CGSize(width: r, height: r))
+        let bottom = rect.height - 1
+        if mine {
+            p.move(to: CGPoint(x: body.maxX - 3, y: bottom - 13))
+            p.addLine(to: CGPoint(x: rect.maxX, y: bottom))
+            p.addLine(to: CGPoint(x: body.maxX - 3, y: bottom))
+        } else {
+            p.move(to: CGPoint(x: body.minX + 3, y: bottom - 13))
+            p.addLine(to: CGPoint(x: 0, y: bottom))
+            p.addLine(to: CGPoint(x: body.minX + 3, y: bottom))
+        }
+        p.closeSubpath()
+        return p
+    }
+}
+
 struct ThemeBackground: View {
     @ObservedObject var theme: Theme
 
@@ -489,15 +523,25 @@ struct NativeChatView: View {
     @ViewBuilder
     private func row(_ m: Msg) -> some View {
         if m.role == 0 {
-            HStack {
-                Spacer(minLength: 46)
+            HStack(alignment: .bottom, spacing: 5) {
+                Spacer(minLength: 40)
+                VStack(alignment: .trailing, spacing: 1) {
+                    Text(timeText(for: m)).font(theme.font(10.5)).foregroundColor(Color(white: 0.55))
+                    Text(store.readIDs.contains(m.id) ? "✓✓" : "✓")
+                        .font(.system(size: 11, weight: .semibold))
+                        .kerning(-1.6)
+                        .foregroundColor(store.readIDs.contains(m.id) ? Color(hex: "#53BDEB") : Color(white: 0.55))
+                }
+                .padding(.bottom, 3)
+
                 Text(m.text)
                     .font(theme.font(15.5))
                     .foregroundColor(theme.myText)
-                    .padding(.horizontal, 12)
+                    .padding(.horizontal, 13)
                     .padding(.vertical, 9)
-                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(theme.myBubble))
-                    .frame(maxWidth: UIScreen.main.bounds.width * 0.78, alignment: .trailing)
+                    .padding(.trailing, 4)
+                    .background(BubbleShape(mine: true).fill(theme.myBubble))
+                    .frame(maxWidth: UIScreen.main.bounds.width * 0.74, alignment: .trailing)
             }
         } else if m.role == 2 {
             // 思考过程：浅灰小字，默认就折叠成两三行，不再先弹出大段
@@ -534,11 +578,12 @@ struct NativeChatView: View {
                 Text(m.text)
                     .font(theme.font(15.5))
                     .foregroundColor(theme.aiText)
-                    .padding(.horizontal, 12)
+                    .padding(.horizontal, 13)
                     .padding(.vertical, 9)
-                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(theme.aiBubble))
-                    .frame(maxWidth: UIScreen.main.bounds.width * 0.78, alignment: .leading)
-                Spacer(minLength: 46)
+                    .padding(.leading, 4)
+                    .background(BubbleShape(mine: false).fill(theme.aiBubble))
+                    .frame(maxWidth: UIScreen.main.bounds.width * 0.74, alignment: .leading)
+                Spacer(minLength: 40)
             }
         }
     }
@@ -638,6 +683,13 @@ struct NativeChatView: View {
             .overlay(Capsule().strokeBorder(on ? green.opacity(0.55) : Color(white: 0.5).opacity(0.35), lineWidth: 0.5))
         }
         .buttonStyle(.plain)
+    }
+
+    private func timeText(for m: Msg) -> String {
+        let d = store.stamps[m.id] ?? Date()
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm"
+        return f.string(from: d)
     }
 
     private var canSend: Bool {
