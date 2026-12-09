@@ -113,21 +113,19 @@ final class ChatStore: ObservableObject {
                     UIImpactFeedbackGenerator(style: .soft).impactOccurred()
                     if kind == "think" { self.thinkOn.toggle() }
                     if kind == "search" { self.searchOn.toggle() }
-                    self.banner = nil
+                    let name = (kind == "think") ? "深度思考" : "联网搜索"
+                    let on = (kind == "think") ? self.thinkOn : self.searchOn
+                    self.banner = "已\(on ? "开启" : "关闭")\(name)"
                 } else {
-                    self.banner = "这个按钮没点到（\(r)）"
+                    self.banner = "没找到网页里的开关，点下方切网页手动点"
                 }
             }
         }
     }
 
     func attachFile() {
-        engine?.evaluateJavaScript("(window.__Q && window.__Q.attach) ? window.__Q.attach() : 'nojs'") { [weak self] v, _ in
-            let r = (v as? String) ?? "err"
-            DispatchQueue.main.async {
-                if r != "ok" { self?.banner = "附件按钮没点到（\(r)）" }
-            }
-        }
+        rawMode = true
+        banner = "在网页里点回形针选图片或文件，选完点右下角返回"
     }
 
     func showHistory() {
@@ -587,17 +585,35 @@ struct EngineView: UIViewRepresentable {
         return JSON.stringify(items);
       }
 
-      function findSmallByText(kw){
+      function hitText(kw){
         var nodes = document.querySelectorAll('div,span,button,[role="button"]');
         for (var i = 0; i < nodes.length; i++){
-          var el = nodes[i], r = rect(el);
-          if (!r) continue;
-          if (r.width < 40 || r.width > 190 || r.height < 16 || r.height > 60) continue;
+          var el = nodes[i];
           var t = (el.innerText || '').trim();
-          if (t.length === 0 || t.length > 8) continue;
-          if (t.indexOf(kw) >= 0) return el;
+          if (!t || t.length > 12) continue;
+          if (t.indexOf(kw) < 0) continue;
+          if (el.children.length > 2) continue;
+          var r = rect(el);
+          if (!r || r.width < 20 || r.height < 12) continue;
+          if (r.bottom < innerHeight * 0.25) continue;
+          return el;
         }
         return null;
+      }
+
+      function pressByText(kw){
+        var el = hitText(kw);
+        if (!el) return 'nobtn';
+        var target = el;
+        for (var up = 0; up < 3; up++){
+          var r = rect(target);
+          if (r && r.width >= 30 && r.width <= 240 && r.height >= 20 && r.height <= 70) break;
+          if (!target.parentElement) break;
+          target = target.parentElement;
+        }
+        press(target);
+        try{ target.click(); }catch(e){}
+        return 'ok';
       }
 
       function findAttach(){
@@ -631,12 +647,12 @@ struct EngineView: UIViewRepresentable {
           return 'ok';
         },
         toggle: function(kind){
-          var el = null;
-          if (kind === 'think') el = findSmallByText('深度思考');
-          if (kind === 'search') el = findSmallByText('智能搜索') || findSmallByText('联网搜索');
-          if (!el) return 'nobtn';
-          press(el);
-          return 'ok';
+          if (kind === 'think') return pressByText('深度思考');
+          if (kind === 'search'){
+            if (pressByText('智能搜索') === 'ok') return 'ok';
+            return pressByText('联网搜索');
+          }
+          return 'nobtn';
         },
         attach: function(){
           var el = findAttach();
