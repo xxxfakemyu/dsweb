@@ -12,7 +12,7 @@ struct DSApp: App {
 
 struct Msg: Identifiable, Equatable {
     let id: String
-    let role: Int   // 0 = me, 1 = ai
+    let role: Int   // 0 = me, 1 = ai, 2 = thinking
     let text: String
 }
 
@@ -24,9 +24,13 @@ final class ChatStore: ObservableObject {
     @Published var rawMode = false
     @Published var loading = true
     @Published var banner: String?
+    @Published var thinkOn = false
+    @Published var searchOn = false
 
     private var timer: Timer?
     private var lastSig = ""
+    private var autoReturn = false
+    private var lastHref = ""
 
     func start() {
         stop()
@@ -53,7 +57,13 @@ final class ChatStore: ObservableObject {
                 let role = (obj["role"] as? Int) ?? 1
                 let text = ((obj["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 if text.isEmpty { continue }
-                items.append(Msg(id: "\(i)-\(role)", role: role, text: text))
+                var t = text
+                if role == 2 {
+                    t = t.replacingOccurrences(of: "已思考", with: "")
+                    t = t.trimmingCharacters(in: CharacterSet(charactersIn: "（）() 秒用时0123456789·"))
+                }
+                if t.isEmpty { continue }
+                items.append(Msg(id: "\(i)-\(role)", role: role, text: t))
             }
 
             let sig = items.map { "\($0.role)|\($0.text.count)|\($0.text.prefix(24))" }.joined(separator: "§")
@@ -86,10 +96,45 @@ final class ChatStore: ObservableObject {
                     done(true)
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { self?.pull() }
                 } else {
-                    self?.banner = "没发出去（\(r)），点右上切网页发"
+                    self?.banner = "没发出去（\(r)），点左上切网页发"
                     done(false)
                 }
             }
+        }
+    }
+
+    func toggle(_ kind: String) {
+        let code = "(window.__Q && window.__Q.toggle) ? window.__Q.toggle('\(kind)') : 'nojs'"
+        engine?.evaluateJavaScript(code) { [weak self] v, _ in
+            let r = (v as? String) ?? "err"
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                if r == "ok" {
+                    UIImpactFeedbackGenerator(style: .soft).impactOccurred()
+                    if kind == "think" { self.thinkOn.toggle() }
+                    if kind == "search" { self.searchOn.toggle() }
+                    self.banner = nil
+                } else {
+                    self.banner = "这个按钮没点到（\(r)）"
+                }
+            }
+        }
+    }
+
+    func attachFile() {
+        engine?.evaluateJavaScript("(window.__Q && window.__Q.attach) ? window.__Q.attach() : 'nojs'") { [weak self] v, _ in
+            let r = (v as? String) ?? "err"
+            DispatchQueue.main.async {
+                if r != "ok" { self?.banner = "附件按钮没点到（\(r)）" }
+            }
+        }
+    }
+
+    func showHistory() {
+        rawMode = true
+        autoReturn = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
+            self?.engine?.evaluateJavaScript("(window.__Q && window.__Q.menu) ? window.__Q.menu() : 'nojs'", completionHandler: nil)
         }
     }
 
@@ -97,9 +142,24 @@ final class ChatStore: ObservableObject {
         engine?.evaluateJavaScript("(window.__Q && window.__Q.newchat) ? window.__Q.newchat() : location.href='https://chat.deepseek.com/'", completionHandler: nil)
     }
 
+    func onNav(_ href: String) {
+        if href == lastHref { return }
+        let first = lastHref.isEmpty
+        lastHref = href
+        if first { return }
+        UserDefaults.standard.set(href, forKey: "qx.lastURL.v11")
+        if autoReturn {
+            autoReturn = false
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+                self?.rawMode = false
+                self?.pull()
+            }
+        }
+    }
+
     func saveURL() {
         if let u = engine?.url?.absoluteString, u.contains("chat.deepseek.com") {
-            UserDefaults.standard.set(u, forKey: "qx.lastURL.v10")
+            UserDefaults.standard.set(u, forKey: "qx.lastURL.v11")
         }
     }
 }
@@ -107,7 +167,6 @@ final class ChatStore: ObservableObject {
 struct RootView: View {
     @StateObject private var store = ChatStore()
     @Environment(\.scenePhase) private var phase
-    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         ZStack {
@@ -123,9 +182,7 @@ struct RootView: View {
                     Spacer()
                     HStack {
                         Spacer()
-                        Button {
-                            store.rawMode = false
-                        } label: {
+                        Button { store.rawMode = false } label: {
                             HStack(spacing: 5) {
                                 Image(systemName: "chevron.left")
                                 Text("返回")
@@ -155,6 +212,7 @@ struct RootView: View {
 struct NativeChatView: View {
     @ObservedObject var store: ChatStore
     @State private var draft = ""
+    @State private var expanded = Set<String>()
     @Environment(\.colorScheme) private var scheme
 
     private var pageBg: Color {
@@ -175,9 +233,13 @@ struct NativeChatView: View {
     private var otherBg: Color {
         scheme == .dark ? Color(red: 0.122, green: 0.122, blue: 0.122) : .white
     }
+    private var thinkBg: Color {
+        scheme == .dark ? Color(red: 0.098, green: 0.098, blue: 0.098) : Color(red: 0.96, green: 0.96, blue: 0.96)
+    }
     private var mineText: Color {
         scheme == .dark ? .white : Color(red: 0.07, green: 0.07, blue: 0.07)
     }
+    private let green = Color(red: 0.027, green: 0.65, blue: 0.32)
 
     var body: some View {
         VStack(spacing: 0) {
@@ -192,7 +254,7 @@ struct NativeChatView: View {
         ZStack {
             barBg
             HStack(spacing: 0) {
-                Button { store.rawMode = true } label: {
+                Button { store.showHistory() } label: {
                     Image(systemName: "line.3.horizontal")
                         .font(.system(size: 19, weight: .semibold))
                         .frame(width: 52, height: 44)
@@ -233,29 +295,72 @@ struct NativeChatView: View {
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 12)
+                .animation(.easeOut(duration: 0.22), value: store.messages)
             }
             .onChange(of: store.messages.count) { _ in
-                withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("bottom", anchor: .bottom) }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                    withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("bottom", anchor: .bottom) }
+                }
             }
         }
     }
 
+    @ViewBuilder
     private func row(_ m: Msg) -> some View {
-        HStack(alignment: .top, spacing: 0) {
-            if m.role == 0 { Spacer(minLength: 40) }
-            Text(m.text)
-                .font(.system(size: 15.5))
-                .foregroundColor(m.role == 0 ? mineText : textColor)
+        if m.role == 0 {
+            HStack {
+                Spacer(minLength: 46)
+                Text(m.text)
+                    .font(.system(size: 15.5))
+                    .foregroundColor(mineText)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(mineBg))
+                    .frame(maxWidth: UIScreen.main.bounds.width * 0.78, alignment: .trailing)
+            }
+        } else if m.role == 2 {
+            HStack {
+                VStack(alignment: .leading, spacing: 6) {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            if expanded.contains(m.id) { expanded.remove(m.id) } else { expanded.insert(m.id) }
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 12))
+                            Text(expanded.contains(m.id) ? "收起思考过程" : "思考过程")
+                                .font(.system(size: 12, weight: .medium))
+                            Image(systemName: expanded.contains(m.id) ? "chevron.up" : "chevron.down")
+                                .font(.system(size: 10))
+                        }
+                        .foregroundColor(.secondary)
+                    }
+                    if expanded.contains(m.id) {
+                        Text(m.text)
+                            .font(.system(size: 13))
+                            .foregroundColor(.secondary)
+                            .lineSpacing(2)
+                    }
+                }
                 .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-                .background(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(m.role == 0 ? mineBg : otherBg)
-                )
-                .frame(maxWidth: UIScreen.main.bounds.width * 0.78, alignment: m.role == 0 ? .trailing : .leading)
-            if m.role == 1 { Spacer(minLength: 40) }
+                .padding(.vertical, 8)
+                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(thinkBg))
+                .frame(maxWidth: UIScreen.main.bounds.width * 0.82, alignment: .leading)
+                Spacer(minLength: 46)
+            }
+        } else {
+            HStack {
+                Text(m.text)
+                    .font(.system(size: 15.5))
+                    .foregroundColor(textColor)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(otherBg))
+                    .frame(maxWidth: UIScreen.main.bounds.width * 0.78, alignment: .leading)
+                Spacer(minLength: 46)
+            }
         }
-        .transition(.asymmetric(insertion: .opacity.combined(with: .move(edge: .bottom)), removal: .opacity))
     }
 
     private var inputBar: some View {
@@ -263,12 +368,26 @@ struct NativeChatView: View {
             if let b = store.banner {
                 HStack(spacing: 8) {
                     Text(b).font(.system(size: 12)).foregroundColor(.secondary)
-                    Button("切网页发") { store.rawMode = true }
+                    Button("切网页") { store.rawMode = true }
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundColor(Color(red: 0.027, green: 0.757, blue: 0.376))
+                        .foregroundColor(green)
                 }
                 .padding(.vertical, 5)
             }
+
+            HStack(spacing: 14) {
+                pill("深度思考", icon: "brain", on: store.thinkOn) { store.toggle("think") }
+                pill("联网搜索", icon: "globe", on: store.searchOn) { store.toggle("search") }
+                Button { store.attachFile() } label: {
+                    Image(systemName: "paperclip")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundColor(.secondary)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 6)
+
             HStack(spacing: 8) {
                 TextField("发消息…", text: $draft)
                     .font(.system(size: 16))
@@ -284,17 +403,32 @@ struct NativeChatView: View {
                         .font(.system(size: 16, weight: .bold))
                         .foregroundColor(.white)
                         .frame(width: 34, height: 34)
-                        .background(Circle().fill(Color(red: 0.027, green: 0.65, blue: 0.32)))
+                        .background(Circle().fill(green))
                 }
                 .opacity(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.45 : 1)
                 .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             .padding(.horizontal, 10)
-            .padding(.top, 7)
+            .padding(.top, 5)
             .padding(.bottom, 4)
         }
         .background(barBg)
         .overlay(Rectangle().frame(height: 0.5).foregroundColor(Color(white: scheme == .dark ? 0.22 : 0.87)), alignment: .top)
+    }
+
+    private func pill(_ title: String, icon: String, on: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: icon).font(.system(size: 11, weight: .medium))
+                Text(title).font(.system(size: 12, weight: on ? .semibold : .regular))
+            }
+            .foregroundColor(on ? green : .secondary)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+            .background(Capsule().fill(on ? green.opacity(scheme == .dark ? 0.18 : 0.12) : Color.clear))
+            .overlay(Capsule().strokeBorder(on ? green.opacity(0.55) : Color(white: scheme == .dark ? 0.3 : 0.85), lineWidth: 0.5))
+        }
+        .buttonStyle(.plain)
     }
 
     private func submit() {
@@ -406,6 +540,16 @@ struct EngineView: UIViewRepresentable {
         }
       }, true);
 
+      function isThinkingNode(el){
+        var p = el, i = 0;
+        while (p && i < 4){
+          var txt = (p.innerText || '').trim();
+          if (txt.indexOf('已思考') === 0 && txt.length < 2600) return true;
+          p = p.parentElement; i++;
+        }
+        return false;
+      }
+
       function read(){
         var items = [];
         var w = innerWidth;
@@ -417,7 +561,7 @@ struct EngineView: UIViewRepresentable {
           if (p && p.closest && p.closest('.ds-markdown')) continue;
           var t = (el.innerText || '').trim();
           if (!t) continue;
-          items.push({y: r.top + scrollY, role: 1, text: t});
+          items.push({y: r.top + scrollY, role: isThinkingNode(el) ? 2 : 1, text: t});
         }
         var divs = document.querySelectorAll('div');
         var seen = {};
@@ -440,6 +584,31 @@ struct EngineView: UIViewRepresentable {
         return JSON.stringify(items);
       }
 
+      function findSmallByText(kw){
+        var nodes = document.querySelectorAll('div,span,button,[role="button"]');
+        for (var i = 0; i < nodes.length; i++){
+          var el = nodes[i], r = rect(el);
+          if (!r) continue;
+          if (r.width < 40 || r.width > 190 || r.height < 16 || r.height > 60) continue;
+          var t = (el.innerText || '').trim();
+          if (t.length === 0 || t.length > 8) continue;
+          if (t.indexOf(kw) >= 0) return el;
+        }
+        return null;
+      }
+
+      function findAttach(){
+        var files = document.querySelectorAll('input[type="file"]');
+        if (!files.length) return null;
+        var f = files[0], p = f.parentElement, n = 0;
+        while (p && n < 4){
+          var r = rect(p);
+          if (r && r.width > 16 && r.width < 90) return p;
+          p = p.parentElement; n++;
+        }
+        return f;
+      }
+
       window.__Q = {
         read: read,
         send: function(t){
@@ -456,6 +625,20 @@ struct EngineView: UIViewRepresentable {
           var btn = findSend();
           if (!btn) return 'nobtn';
           press(btn);
+          return 'ok';
+        },
+        toggle: function(kind){
+          var el = null;
+          if (kind === 'think') el = findSmallByText('深度思考');
+          if (kind === 'search') el = findSmallByText('智能搜索') || findSmallByText('联网搜索');
+          if (!el) return 'nobtn';
+          press(el);
+          return 'ok';
+        },
+        attach: function(){
+          var el = findAttach();
+          if (!el) return 'nobtn';
+          press(el);
           return 'ok';
         },
         menu: function(){
@@ -482,6 +665,14 @@ struct EngineView: UIViewRepresentable {
         },
         newchat: function(){ location.href = 'https://chat.deepseek.com/'; }
       };
+
+      var lastHref = location.href;
+      setInterval(function(){
+        if (location.href !== lastHref){
+          lastHref = location.href;
+          try{ window.webkit.messageHandlers.qx.postMessage('nav:' + location.href); }catch(e){}
+        }
+      }, 900);
     })();
     """#
 
@@ -489,6 +680,10 @@ struct EngineView: UIViewRepresentable {
         let config = WKWebViewConfiguration()
         config.allowsInlineMediaPlayback = true
         config.websiteDataStore = .default()
+
+        let cc = WKUserContentController()
+        cc.add(context.coordinator, name: "qx")
+        config.userContentController = cc
 
         let wv = WKWebView(frame: .zero, configuration: config)
         wv.customUserAgent = Self.ua
@@ -499,7 +694,7 @@ struct EngineView: UIViewRepresentable {
 
         store.engine = wv
 
-        let saved = UserDefaults.standard.string(forKey: "qx.lastURL.v10")
+        let saved = UserDefaults.standard.string(forKey: "qx.lastURL.v11")
         let url = (saved != nil && saved!.contains("chat.deepseek.com")) ? saved! : "https://chat.deepseek.com/"
         wv.load(URLRequest(url: URL(string: url)!))
         return wv
@@ -509,14 +704,22 @@ struct EngineView: UIViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator(store: store) }
 
-    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
         let store: ChatStore
 
         init(store: ChatStore) { self.store = store }
 
+        func userContentController(_ uc: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard let s = message.body as? String else { return }
+            if s.hasPrefix("nav:") {
+                let href = String(s.dropFirst(4))
+                DispatchQueue.main.async { self.store.onNav(href) }
+            }
+        }
+
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             DispatchQueue.main.async { self.store.loading = false }
-            if let u = webView.url?.absoluteString { UserDefaults.standard.set(u, forKey: "qx.lastURL.v10") }
+            if let u = webView.url?.absoluteString { UserDefaults.standard.set(u, forKey: "qx.lastURL.v11") }
             webView.evaluateJavaScript(EngineView.js, completionHandler: nil)
         }
 
