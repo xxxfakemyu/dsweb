@@ -41,6 +41,9 @@ final class Theme: ObservableObject {
     @Published var myText: Color { didSet { save(myText, "th.mineText") } }
     @Published var aiText: Color { didSet { save(aiText, "th.aiText") } }
     @Published var bgImage: UIImage? { didSet { } }
+    @Published var mineBubbleImage: UIImage?
+    @Published var aiBubbleImage: UIImage?
+    @Published var bubbleImageTint: Double { didSet { d.set(bubbleImageTint, forKey: "th.bubbleTint") } }
     @Published var bgOpacity: Double { didSet { d.set(bgOpacity, forKey: "th.bgOpacity") } }
     @Published var fontName: String?
 
@@ -53,10 +56,17 @@ final class Theme: ObservableObject {
         myText = Color(hex: UserDefaults.standard.string(forKey: "th.mineText") ?? "#FFFFFF")
         aiText = Color(hex: UserDefaults.standard.string(forKey: "th.aiText") ?? "#E9E9E9")
         bgOpacity = d.object(forKey: "th.bgOpacity") as? Double ?? 0.25
+        bubbleImageTint = d.object(forKey: "th.bubbleTint") as? Double ?? 0.55
         fontName = d.string(forKey: "th.font")
         if let fn = fontName { Self.registerBundledFont(named: fn) }
         if let data = try? Data(contentsOf: Self.imageURL), let img = UIImage(data: data) {
             bgImage = img
+        }
+        if let data = try? Data(contentsOf: Self.mineBubbleURL), let img = UIImage(data: data) {
+            mineBubbleImage = img
+        }
+        if let data = try? Data(contentsOf: Self.aiBubbleURL), let img = UIImage(data: data) {
+            aiBubbleImage = img
         }
     }
 
@@ -127,5 +137,23 @@ final class Theme: ObservableObject {
     func clearBackground() {
         try? FileManager.default.removeItem(at: Self.imageURL)
         bgImage = nil
+    }
+
+    static var mineBubbleURL: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("bubble_mine.jpg")
+    }
+    static var aiBubbleURL: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("bubble_ai.jpg")
+    }
+
+    func setBubbleImage(_ image: UIImage, mine: Bool) {
+        guard let data = image.jpegData(compressionQuality: 0.85) else { return }
+        try? data.write(to: mine ? Self.mineBubbleURL : Self.aiBubbleURL)
+        if mine { mineBubbleImage = image } else { aiBubbleImage = image }
+    }
+
+    func clearBubbleImage(mine: Bool) {
+        try? FileManager.default.removeItem(at: mine ? Self.mineBubbleURL : Self.aiBubbleURL)
+        if mine { mineBubbleImage = nil } else { aiBubbleImage = nil }
     }
 }

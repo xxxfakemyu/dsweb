@@ -319,18 +319,19 @@ final class ChatStore: ObservableObject {
 struct RootView: View {
     @StateObject private var store = ChatStore()
     @StateObject private var theme = Theme()
+    @StateObject private var plugins = PluginStore()
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
         ZStack(alignment: .topLeading) {
             ThemeBackground(theme: theme)
-            EngineView(store: store)
+            EngineView(store: store, plugins: plugins)
                 .opacity(store.rawMode ? 1 : 0.02)
                 .allowsHitTesting(store.rawMode)
                 .ignoresSafeArea()
 
             if !store.rawMode {
-                NativeChatView(store: store, theme: theme)
+                NativeChatView(store: store, theme: theme, plugins: plugins)
             } else {
                 VStack {
                     Spacer()
@@ -414,12 +415,16 @@ struct ThemeBackground: View {
 struct NativeChatView: View {
     @ObservedObject var store: ChatStore
     @ObservedObject var theme: Theme
+    @ObservedObject var plugins: PluginStore
+    @FocusState private var inputFocused: Bool
     @State private var draft = ""
     @State private var showPicker = false
     @State private var showFontPicker = false
     @State private var showTopics = false
     @State private var showSettings = false
     @State private var showPhoto = false
+    @State private var showMineBubblePhoto = false
+    @State private var showAIBubblePhoto = false
     @State private var expanded = Set<String>()
     @Environment(\.colorScheme) private var scheme
 
@@ -447,12 +452,20 @@ struct NativeChatView: View {
             TopicSheet(store: store)
         }
         .sheet(isPresented: $showSettings) {
-            SettingsView(store: store, theme: theme,
+            SettingsView(store: store, theme: theme, plugins: plugins,
                          pickFont: { showFontPicker = true },
-                         pickPhoto: { showPhoto = true })
+                         pickPhoto: { showPhoto = true },
+                         pickMineBubble: { showMineBubblePhoto = true },
+                         pickAIBubble: { showAIBubblePhoto = true })
         }
         .sheet(isPresented: $showPhoto) {
             PhotoPicker { img in theme.setBackground(img) }
+        }
+        .sheet(isPresented: $showMineBubblePhoto) {
+            PhotoPicker { img in theme.setBubbleImage(img, mine: true) }
+        }
+        .sheet(isPresented: $showAIBubblePhoto) {
+            PhotoPicker { img in theme.setBubbleImage(img, mine: false) }
         }
     }
 
@@ -575,7 +588,8 @@ struct NativeChatView: View {
                     .padding(.horizontal, 13)
                     .padding(.vertical, 9)
                     .padding(.trailing, 4)
-                    .background(BubbleShape(mine: true).fill(theme.myBubble))
+                    .background(bubbleBackground(mine: true))
+                    .clipShape(BubbleShape(mine: true))
                     .frame(maxWidth: UIScreen.main.bounds.width * 0.74, alignment: .trailing)
             }
         } else if m.role == 2 {
@@ -588,7 +602,8 @@ struct NativeChatView: View {
                     .padding(.horizontal, 13)
                     .padding(.vertical, 9)
                     .padding(.leading, 4)
-                    .background(BubbleShape(mine: false).fill(theme.aiBubble))
+                    .background(bubbleBackground(mine: false))
+                    .clipShape(BubbleShape(mine: false))
                     .frame(maxWidth: UIScreen.main.bounds.width * 0.74, alignment: .leading)
                 Spacer(minLength: 40)
             }
@@ -650,6 +665,7 @@ struct NativeChatView: View {
 
             HStack(spacing: 8) {
                 TextField("发消息…", text: $draft)
+                    .focused($inputFocused)
                     .font(theme.font(16))
                     .foregroundColor(theme.aiText)
                     .padding(.horizontal, 14)
@@ -692,6 +708,23 @@ struct NativeChatView: View {
         .buttonStyle(.plain)
     }
 
+    @ViewBuilder
+    private func bubbleBackground(mine: Bool) -> some View {
+        let img = mine ? theme.mineBubbleImage : theme.aiBubbleImage
+        let base = mine ? theme.myBubble : theme.aiBubble
+        ZStack {
+            if let img = img {
+                Image(uiImage: img)
+                    .resizable()
+                    .scaledToFill()
+                    .opacity(1)
+                base.opacity(theme.bubbleImageTint)
+            } else {
+                base
+            }
+        }
+    }
+
     private func timeText(for m: Msg) -> String {
         let d = store.stamps[m.id] ?? Date()
         let f = DateFormatter()
@@ -708,6 +741,7 @@ struct NativeChatView: View {
         draft = ""
         store.send(t) { ok in
             if !ok { draft = t }
+            DispatchQueue.main.async { inputFocused = true }
         }
     }
 }
@@ -777,9 +811,12 @@ struct TopicSheet: View {
 struct SettingsView: View {
     @ObservedObject var store: ChatStore
     @ObservedObject var theme: Theme
+    @ObservedObject var plugins: PluginStore
     @Environment(\.dismiss) private var dismiss
     var pickFont: () -> Void
     var pickPhoto: () -> Void
+    var pickMineBubble: () -> Void
+    var pickAIBubble: () -> Void
 
     var body: some View {
         NavigationView {
@@ -831,6 +868,50 @@ struct SettingsView: View {
                     }
                 }
 
+                Section(header: Text("气泡图片")) {
+                    Button {
+                        dismiss()
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { pickMineBubble() }
+                    } label: {
+                        HStack {
+                            Text("我的气泡图片")
+                            Spacer()
+                            Text(theme.mineBubbleImage == nil ? "纯色" : "已设置").foregroundColor(.secondary)
+                        }
+                    }
+                    Button {
+                        dismiss()
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { pickAIBubble() }
+                    } label: {
+                        HStack {
+                            Text("AI 气泡图片")
+                            Spacer()
+                            Text(theme.aiBubbleImage == nil ? "纯色" : "已设置").foregroundColor(.secondary)
+                        }
+                    }
+                    if theme.mineBubbleImage != nil || theme.aiBubbleImage != nil {
+                        HStack {
+                            Text("底色蒙版")
+                            Slider(value: $theme.bubbleImageTint, in: 0.15...1)
+                        }
+                        Button("清除气泡图片") {
+                            theme.clearBubbleImage(mine: true)
+                            theme.clearBubbleImage(mine: false)
+                        }.foregroundColor(.red)
+                    }
+                    if theme.mineBubbleImage == nil && theme.aiBubbleImage == nil {
+                        Text("从相册选图，会按气泡形状裁切铺底").font(.system(size: 11)).foregroundColor(.secondary)
+                    }
+                }
+
+                Section(header: Text("插件")) {
+                    NavigationLink("插件管理") {
+                        PluginListView(plugins: plugins)
+                    }
+                    Text("开关机自动注入到网页，改版可能导致部分插件失效")
+                        .font(.system(size: 11)).foregroundColor(.secondary)
+                }
+
                 Section(header: Text("AI 人设")) {
                     TextEditor(text: $store.persona)
                         .frame(minHeight: 90)
@@ -865,6 +946,7 @@ struct SettingsView: View {
 
 struct EngineView: UIViewRepresentable {
     @ObservedObject var store: ChatStore
+    @ObservedObject var plugins: PluginStore
 
     private static let ua = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
 
@@ -1249,14 +1331,31 @@ struct EngineView: UIViewRepresentable {
         return wv
     }
 
-    func updateUIView(_ uiView: WKWebView, context: Context) {}
+    func updateUIView(_ uiView: WKWebView, context: Context) {
+        context.coordinator.syncPlugins(uiView)
+    }
 
-    func makeCoordinator() -> Coordinator { Coordinator(store: store) }
+    func makeCoordinator() -> Coordinator { Coordinator(store: store, plugins: plugins) }
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
         let store: ChatStore
+        let plugins: PluginStore
+        private var pluginSig = ""
 
-        init(store: ChatStore) { self.store = store }
+        init(store: ChatStore, plugins: PluginStore) {
+            self.store = store
+            self.plugins = plugins
+        }
+
+        func syncPlugins(_ wv: WKWebView) {
+            let codes = plugins.enabledCode
+            let sig = codes.map { "\($0.count)-\($0.prefix(8))" }.joined(separator: "|")
+            guard sig != pluginSig else { return }
+            pluginSig = sig
+            for c in codes {
+                wv.evaluateJavaScript(c, completionHandler: nil)
+            }
+        }
 
         func userContentController(_ uc: WKUserContentController, didReceive message: WKScriptMessage) {
             guard let s = message.body as? String else { return }
@@ -1273,6 +1372,8 @@ struct EngineView: UIViewRepresentable {
             DispatchQueue.main.async { self.store.loading = false }
             if let u = webView.url?.absoluteString { UserDefaults.standard.set(u, forKey: "qx.lastURL.v11") }
             webView.evaluateJavaScript(EngineView.js, completionHandler: nil)
+            self.pluginSig = ""
+            self.syncPlugins(webView)
         }
 
         func webView(_ webView: WKWebView,
