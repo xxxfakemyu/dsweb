@@ -234,6 +234,11 @@ final class ChatStore: ObservableObject {
                     continue
                 }
                 var t = text
+                if role == 0, let r = text.range(of: "〔设定结束〕") {
+                    t = String(text[r.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                if t == "〔设定结束〕" { t = "" }
+                if t.isEmpty { continue }
                 if role == 2 {
                     t = t.replacingOccurrences(of: "已思考", with: "")
                     t = t.trimmingCharacters(in: CharacterSet(charactersIn: "（）() 秒用时0123456789·"))
@@ -300,7 +305,7 @@ final class ChatStore: ObservableObject {
         if personaEveryMsg {
             let pb = personaBlock()
             if !pb.isEmpty {
-                body = body.isEmpty ? pb : pb + "\n\n" + body
+                body = body.isEmpty ? pb : pb + "\n〔设定结束〕\n" + body
             }
         }
         let trimmed = body
@@ -464,15 +469,17 @@ struct BubbleShape: Shape {
         let body = CGRect(x: mine ? 0 : tail, y: 0,
                           width: max(0, rect.width - tail), height: rect.height)
         p.addRoundedRect(in: body, cornerSize: CGSize(width: r, height: r))
-        let bottom = rect.height - 1
+        let bottom = rect.height
         if mine {
-            p.move(to: CGPoint(x: body.maxX - 3, y: bottom - 13))
+            p.move(to: CGPoint(x: body.maxX - 16, y: bottom - 3))
             p.addLine(to: CGPoint(x: rect.maxX, y: bottom))
-            p.addLine(to: CGPoint(x: body.maxX - 3, y: bottom))
+            p.addLine(to: CGPoint(x: body.maxX - 3, y: bottom - 17))
+            p.addLine(to: CGPoint(x: body.maxX - 16, y: bottom - 3))
         } else {
-            p.move(to: CGPoint(x: body.minX + 3, y: bottom - 13))
+            p.move(to: CGPoint(x: body.minX + 16, y: bottom - 3))
             p.addLine(to: CGPoint(x: 0, y: bottom))
-            p.addLine(to: CGPoint(x: body.minX + 3, y: bottom))
+            p.addLine(to: CGPoint(x: body.minX + 3, y: bottom - 17))
+            p.addLine(to: CGPoint(x: body.minX + 16, y: bottom - 3))
         }
         p.closeSubpath()
         return p
@@ -618,6 +625,7 @@ struct NativeChatView: View {
                 .padding(.vertical, 12)
                 .animation(.easeOut(duration: 0.22), value: store.messages)
             }
+            .simultaneousGesture(TapGesture().onEnded { inputFocused = false })
             .onChange(of: store.messages.count) { _ in
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
                     withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("bottom", anchor: .bottom) }
