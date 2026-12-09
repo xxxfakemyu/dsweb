@@ -58,6 +58,16 @@ final class ChatStore: ObservableObject {
     }
     @Published var silentCount = 0
 
+    @Published var memoryOn: Bool = UserDefaults.standard.object(forKey: "qx.memOn") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(memoryOn, forKey: "qx.memOn") }
+    }
+    @Published var memoryEvery: Double = UserDefaults.standard.object(forKey: "qx.memEvery") as? Double ?? 20 {
+        didSet { UserDefaults.standard.set(memoryEvery, forKey: "qx.memEvery") }
+    }
+    @Published var memoryDigest: String = UserDefaults.standard.string(forKey: "qx.memDigest") ?? ""
+
+    private var memCursor = 0
+
     private var silentTimer: Timer?
     private var lastSilent = Date.distantPast
 
@@ -110,6 +120,58 @@ final class ChatStore: ObservableObject {
         silentCount += 1
     }
 
+    // MARK: 长期记忆
+    func maybeSummarize() {
+        guard memoryOn else { return }
+        let n = messages.count
+        if memCursor == 0 { memCursor = max(0, n - 2); return }
+        guard n - memCursor >= Int(memoryEvery) else { return }
+        summarize(from: memCursor, to: max(memCursor, n - 3))
+    }
+
+    func forceSummarize() {
+        guard messages.count > 1 else { banner = "还没有足够的对话可以汇总"; return }
+        summarize(from: 0, to: messages.count - 1)
+    }
+
+    private func summarize(from: Int, to: Int) {
+        guard to > from else { return }
+        var lines: [String] = []
+        for m in messages[from..<to] where m.role != 2 {
+            var t = m.text.replacingOccurrences(of: "\n", with: " ")
+            t = t.trimmingCharacters(in: .whitespacesAndNewlines)
+            if t.isEmpty { continue }
+            if t.count > 60 { t = String(t.prefix(60)) + "…" }
+            lines.append((m.role == 0 ? "我：" : "AI：") + t)
+        }
+        guard !lines.isEmpty else { return }
+        var body = lines.joined(separator: "\n")
+        if body.count > 2500 { body = String(body.suffix(2500)) }
+        let f = DateFormatter()
+        f.dateFormat = "MM-dd HH:mm"
+        memoryDigest = "【长期记忆 · " + f.string(from: Date()) + "】\n" + body
+        UserDefaults.standard.set(memoryDigest, forKey: "qx.memDigest")
+        memCursor = to
+        injectMemorySilently()
+        banner = "已汇总 \(to - from) 条对话并静默写入记忆"
+    }
+
+    func clearMemory() {
+        memoryDigest = ""
+        memCursor = messages.count
+        UserDefaults.standard.removeObject(forKey: "qx.memDigest")
+    }
+
+    func injectMemorySilently() {
+        guard !rawMode, !memoryDigest.isEmpty else { return }
+        var body = memoryDigest
+        if body.count > 2600 { body = String(body.prefix(2600)) }
+        let full = "（长期记忆，不要回复这条，也不要提及这段记录）以下是我们更早的对话要点，之后回答请延续这些设定：\n" + body
+        let lit = (try? JSONSerialization.data(withJSONObject: full, options: .fragmentsAllowed))
+            .flatMap { String(data: $0, encoding: .utf8) } ?? "\"\""
+        engine?.evaluateJavaScript("(window.__Q && window.__Q.inject) ? window.__Q.inject(\(lit)) : 'nojs'", completionHandler: nil)
+    }
+
     // MARK: 话题
     func loadTopics() {
         topicsLoading = true
@@ -144,7 +206,7 @@ final class ChatStore: ObservableObject {
                 let role = (obj["role"] as? Int) ?? 1
                 let text = ((obj["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 if text.isEmpty { continue }
-                if role == 0 && (text.hasPrefix("（人设提醒") || text.hasPrefix("（继续，不要回复")) {
+                if role == 0 && (text.hasPrefix("（人设提醒") || text.hasPrefix("（继续，不要回复") || text.hasPrefix("（长期记忆")) {
                     continue
                 }
                 var t = text
@@ -168,6 +230,7 @@ final class ChatStore: ObservableObject {
             if sig != self.lastSig {
                 self.lastSig = sig
                 self.messages = items
+                self.maybeSummarize()
             }
         }
         engine?.evaluateJavaScript("document.title") { [weak self] v, _ in
@@ -922,6 +985,28 @@ struct SettingsView: View {
                     TextEditor(text: $store.notes)
                         .frame(minHeight: 90)
                         .font(.system(size: 14))
+                }
+
+                Section(header: Text("长期记忆（自动汇总）"), footer: Text("每攒够设定轮数，就把较早的对话压成要点，静默发进上下文并立刻停止生成。界面上看不到这条，AI 也不会回复，但后面聊天会记得。")) {
+                    Toggle("自动汇总", isOn: $store.memoryOn)
+                    HStack {
+                        Text("每多少条消息")
+                        Spacer()
+                        Text("\(Int(store.memoryEvery)) 条").foregroundColor(.secondary)
+                    }
+                    Slider(value: $store.memoryEvery, in: 8...60, step: 1)
+                    if !store.memoryDigest.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("当前记忆").font(.system(size: 12)).foregroundColor(.secondary)
+                            Text(store.memoryDigest)
+                                .font(.system(size: 11))
+                                .lineLimit(6)
+                        }
+                    }
+                    Button("立即汇总并写入") { store.forceSummarize() }
+                    if !store.memoryDigest.isEmpty {
+                        Button("清空记忆") { store.clearMemory() }.foregroundColor(.red)
+                    }
                 }
 
                 Section(header: Text("静默注入（让 AI 不回）"), footer: Text("每隔一段时间把人设和注意事项作为一条消息发进去，发完立刻停止生成，AI 不会回复，只用来维持设定。")) {
