@@ -64,6 +64,14 @@ final class ChatStore: ObservableObject {
     }
     @Published var silentCount = 0
 
+    @Published var humanDelayOn: Bool = UserDefaults.standard.object(forKey: "qx.humanDelay") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(humanDelayOn, forKey: "qx.humanDelay") }
+    }
+    @Published var humanStyleOn: Bool = UserDefaults.standard.object(forKey: "qx.humanStyle") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(humanStyleOn, forKey: "qx.humanStyle") }
+    }
+    @Published var typing = false
+
     @Published var personaEveryMsg: Bool = UserDefaults.standard.object(forKey: "qx.personaEvery") as? Bool ?? true {
         didSet { UserDefaults.standard.set(personaEveryMsg, forKey: "qx.personaEvery") }
     }
@@ -115,6 +123,9 @@ final class ChatStore: ObservableObject {
         var parts: [String] = []
         if !p.isEmpty { parts.append("【人设】\n" + p) }
         if !n.isEmpty { parts.append("【注意事项】\n" + n) }
+        if humanStyleOn {
+            parts.append("【表达风格】像真人用微信聊天那样回复：以短句为主，口语化，可以有语气词和停顿；不要用列表、标题、总结式收尾，不要每句都写成完整书面语。")
+        }
         if parts.isEmpty { return "" }
         return "（以下是固定设定，请严格遵守，不要复述也不要回应这段）\n" + parts.joined(separator: "\n")
     }
@@ -277,6 +288,24 @@ final class ChatStore: ObservableObject {
     }
 
     func send(_ text: String, done: @escaping (Bool) -> Void) {
+        var delay: Double = 0
+        let chars = text.count
+        if humanDelayOn {
+            let typingTime = min(5.0, 0.5 + Double(chars) / 9.0)
+            delay = typingTime + Double.random(in: 0.2...1.4)
+        }
+        guard delay > 0 else {
+            sendNow(text, done: done)
+            return
+        }
+        typing = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            self?.typing = false
+            self?.sendNow(text, done: done)
+        }
+    }
+
+    private func sendNow(_ text: String, done: @escaping (Bool) -> Void) {
         let binaries = attachments.filter { $0.data != nil }
         let textAtts = attachments.compactMap { $0.text }
         var msgText = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -635,6 +664,18 @@ struct NativeChatView: View {
                     ForEach(store.messages) { m in
                         row(m).id(m.id)
                     }
+                    if store.typing {
+                        HStack {
+                            Spacer(minLength: 40)
+                            Text("正在输入…")
+                                .font(theme.font(12))
+                                .foregroundColor(.secondary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(Capsule().fill(theme.aiBubble.opacity(0.5)))
+                        }
+                        .id("typing")
+                    }
                     Color.clear.frame(height: 1).id("bottom")
                 }
                 .padding(.horizontal, 12)
@@ -644,6 +685,11 @@ struct NativeChatView: View {
             .simultaneousGesture(TapGesture().onEnded { inputFocused = false })
             .simultaneousGesture(DragGesture().onChanged { _ in inputFocused = false })
             .onTapGesture { inputFocused = false }
+            .onChange(of: store.typing) { t in
+                if t { DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                    withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("bottom", anchor: .bottom) }
+                } }
+            }
             .onChange(of: store.messages.count) { _ in
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
                     withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("bottom", anchor: .bottom) }
@@ -725,7 +771,7 @@ struct NativeChatView: View {
                     .padding(.vertical, 9)
                     .padding(.leading, 4)
                     .background(bubbleBackground(mine: false))
-                    .clipShape(BubbleShape(mine: false))
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 Spacer(minLength: 40)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1039,6 +1085,11 @@ struct SettingsView: View {
                     }
                     Text("开关机自动注入到网页，改版可能导致部分插件失效")
                         .font(.system(size: 11)).foregroundColor(.secondary)
+                }
+
+                Section(header: Text("活人感"), footer: Text("发送前先停顿一会儿并显示「正在输入」，越长的消息等得越久；同时让回复更口语、更像微信聊天。")) {
+                    Toggle("随机延迟发送", isOn: $store.humanDelayOn)
+                    Toggle("真人语气", isOn: $store.humanStyleOn)
                 }
 
                 Section(header: Text("AI 人设"), footer: Text("开启「每条消息都附带」后，每次发送都会把人设和注意事项一起带上，最稳；关掉则只按静默注入的间隔补一次。")) {
