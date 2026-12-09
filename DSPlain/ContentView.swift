@@ -106,7 +106,6 @@ final class ChatStore: ObservableObject {
         lastSilent = Date()
         engine?.evaluateJavaScript("(window.__Q && window.__Q.inject) ? window.__Q.inject(\(lit)) : 'nojs'", completionHandler: nil)
         silentCount += 1
-        banner = "已静默注入人设（第 \(silentCount) 次）"
     }
 
     // MARK: 话题
@@ -143,6 +142,9 @@ final class ChatStore: ObservableObject {
                 let role = (obj["role"] as? Int) ?? 1
                 let text = ((obj["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 if text.isEmpty { continue }
+                if role == 0 && (text.hasPrefix("（人设提醒") || text.hasPrefix("（继续，不要回复")) {
+                    continue
+                }
                 var t = text
                 if role == 2 {
                     t = t.replacingOccurrences(of: "已思考", with: "")
@@ -163,7 +165,8 @@ final class ChatStore: ObservableObject {
             var n = t
             for s in [" - DeepSeek", "DeepSeek - ", " | DeepSeek"] { n = n.replacingOccurrences(of: s, with: "") }
             n = n.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !n.isEmpty && n != self.title { self.title = n }
+            if n.isEmpty || n.contains("探索未至之境") || n == "DeepSeek" { return }
+            if n != self.title { self.title = n }
         }
     }
 
@@ -309,7 +312,8 @@ struct RootView: View {
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
-        ZStack {
+        ZStack(alignment: .topLeading) {
+            ThemeBackground(theme: theme)
             EngineView(store: store)
                 .opacity(store.rawMode ? 1 : 0.02)
                 .allowsHitTesting(store.rawMode)
@@ -347,6 +351,30 @@ struct RootView: View {
     }
 }
 
+struct ThemeBackground: View {
+    @ObservedObject var theme: Theme
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack {
+                theme.pageBg
+                if let img = theme.bgImage {
+                    Image(uiImage: img)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .clipped()
+                        .opacity(theme.bgOpacity)
+                }
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+        }
+        .ignoresSafeArea()
+        .ignoresSafeArea(.keyboard, edges: .bottom)
+        .allowsHitTesting(false)
+    }
+}
+
 /* ---------------- 原生聊天界面 ---------------- */
 
 struct NativeChatView: View {
@@ -371,7 +399,6 @@ struct NativeChatView: View {
             messageList
             inputBar
         }
-        .background(backgroundLayer)
         .sheet(isPresented: $showPicker) {
             FilePicker(types: [.item]) { url in store.attach(url: url) }
         }
@@ -392,21 +419,6 @@ struct NativeChatView: View {
         }
         .sheet(isPresented: $showPhoto) {
             PhotoPicker { img in theme.setBackground(img) }
-        }
-    }
-
-    private var backgroundLayer: some View {
-        ZStack {
-            theme.pageBg.ignoresSafeArea()
-            if let img = theme.bgImage {
-                Image(uiImage: img)
-                    .resizable()
-                    .scaledToFill()
-                    .opacity(theme.bgOpacity)
-                    .ignoresSafeArea()
-                    .allowsHitTesting(false)
-                    .clipped()
-            }
         }
     }
 
@@ -903,6 +915,20 @@ struct EngineView: UIViewRepresentable {
         return false;
       }
 
+      var UI_LABELS = {'深度思考':1,'智能搜索':1,'联网搜索':1,'深度思考（R1）':1,'开启新对话':1,'新对话':1,'上传文件':1,'发送':1,'停止生成':1,'探索未至之境':1,'明天去云南旅游':1,'帮我写一份简历':1};
+
+      function isUiChip(tx){
+        if (!tx || tx.length > 40) return false;
+        var lines = tx.split('\n');
+        if (lines.length > 3) return false;
+        for (var i = 0; i < lines.length; i++){
+          var l = lines[i].trim();
+          if (!l) continue;
+          if (!UI_LABELS[l]) return false;
+        }
+        return true;
+      }
+
       function read(){
         var items = [];
         var w = innerWidth;
@@ -930,6 +956,7 @@ struct EngineView: UIViewRepresentable {
           var tx = (d.innerText || '').trim();
           if (!tx || tx.length > 4000) continue;
           if (seen[tx]) continue;
+          if (isUiChip(tx)) continue;
           seen[tx] = 1;
           items.push({y: dr.top + scrollY, role: 0, text: tx});
         }
