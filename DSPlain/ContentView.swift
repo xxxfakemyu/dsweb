@@ -11,6 +11,12 @@ struct DSApp: App {
     }
 }
 
+struct Topic: Identifiable, Equatable {
+    let id: String
+    let title: String
+    let time: String
+}
+
 struct Msg: Identifiable, Equatable {
     let id: String
     let role: Int   // 0 = me, 1 = ai, 2 = thinking
@@ -30,6 +36,28 @@ final class ChatStore: ObservableObject {
     @Published var attachmentText: String?
     @Published var attachmentLabel: String?
     @Published var attachmentDetail: String?
+    @Published var attachmentData: Data?
+    @Published var attachmentName: String?
+    @Published var attachmentMime: String?
+
+    @Published var topics: [Topic] = []
+    @Published var topicsLoading = false
+    @Published var persona: String = UserDefaults.standard.string(forKey: "qx.persona") ?? "" {
+        didSet { UserDefaults.standard.set(persona, forKey: "qx.persona") }
+    }
+    @Published var notes: String = UserDefaults.standard.string(forKey: "qx.notes") ?? "" {
+        didSet { UserDefaults.standard.set(notes, forKey: "qx.notes") }
+    }
+    @Published var silentOn: Bool = UserDefaults.standard.bool(forKey: "qx.silentOn") {
+        didSet { UserDefaults.standard.set(silentOn, forKey: "qx.silentOn") }
+    }
+    @Published var silentMinutes: Double = UserDefaults.standard.object(forKey: "qx.silentMin") as? Double ?? 10 {
+        didSet { UserDefaults.standard.set(silentMinutes, forKey: "qx.silentMin") }
+    }
+    @Published var silentCount = 0
+
+    private var silentTimer: Timer?
+    private var lastSilent = Date.distantPast
 
     private var timer: Timer?
     private var lastSig = ""
@@ -43,11 +71,65 @@ final class ChatStore: ObservableObject {
         }
         RunLoop.main.add(t, forMode: .common)
         timer = t
+
+        silentTimer?.invalidate()
+        let st = Timer(timeInterval: 20, repeats: true) { [weak self] _ in
+            self?.tickSilent()
+        }
+        RunLoop.main.add(st, forMode: .common)
+        silentTimer = st
     }
 
     func stop() {
         timer?.invalidate()
         timer = nil
+        silentTimer?.invalidate()
+        silentTimer = nil
+    }
+
+    // MARK: 静默注入
+    func tickSilent() {
+        guard silentOn, !rawMode, silentMinutes > 0 else { return }
+        guard Date().timeIntervalSince(lastSilent) >= silentMinutes * 60 else { return }
+        injectSilently()
+    }
+
+    func injectSilently() {
+        let p = persona.trimmingCharacters(in: .whitespacesAndNewlines)
+        let n = notes.trimmingCharacters(in: .whitespacesAndNewlines)
+        var body = ""
+        if !p.isEmpty { body += "（人设提醒，不要回复这条，继续按人设写作）\n" + p }
+        if !n.isEmpty { body += (body.isEmpty ? "" : "\n") + "（注意事项）\n" + n }
+        if body.isEmpty { body = "（继续，不要回复这条）" }
+        let lit = (try? JSONSerialization.data(withJSONObject: body, options: .fragmentsAllowed))
+            .flatMap { String(data: $0, encoding: .utf8) } ?? "\"\""
+        lastSilent = Date()
+        engine?.evaluateJavaScript("(window.__Q && window.__Q.inject) ? window.__Q.inject(\(lit)) : 'nojs'", completionHandler: nil)
+        silentCount += 1
+        banner = "已静默注入人设（第 \(silentCount) 次）"
+    }
+
+    // MARK: 话题
+    func loadTopics() {
+        topicsLoading = true
+        engine?.evaluateJavaScript("(window.__Q && window.__Q.sessions) ? window.__Q.sessions() : 'nojs'", completionHandler: nil)
+    }
+
+    func openTopic(_ t: Topic) {
+        rawMode = false
+        autoReturn = false
+        engine?.evaluateJavaScript("location.href='https://chat.deepseek.com/a/chat/s/\(t.id)'", completionHandler: nil)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in self?.pull() }
+    }
+
+    func onTopics(json: String) {
+        topicsLoading = false
+        guard let data = json.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return }
+        topics = obj.compactMap { o in
+            guard let id = o["id"] as? String else { return nil }
+            return Topic(id: id, title: (o["title"] as? String) ?? "未命名对话", time: (o["time"] as? String) ?? "")
+        }
     }
 
     func pull() {
@@ -86,6 +168,31 @@ final class ChatStore: ObservableObject {
     }
 
     func send(_ text: String, done: @escaping (Bool) -> Void) {
+        if let data = attachmentData, let name = attachmentName {
+            let mime = attachmentMime ?? "application/octet-stream"
+            let b64 = data.base64EncodedString()
+            let msg = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let args = [name, mime, b64, msg]
+            let json = (try? JSONSerialization.data(withJSONObject: args, options: .fragmentsAllowed))
+                .flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
+            let code = "(window.__Q && window.__Q.upload) ? window.__Q.upload(...\(json)) : 'nojs'"
+            engine?.evaluateJavaScript(code) { [weak self] v, _ in
+                let r = (v as? String) ?? "err"
+                DispatchQueue.main.async {
+                    if r == "ok" {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        self?.clearAttachment()
+                        self?.banner = nil
+                        done(true)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { self?.pull() }
+                    } else {
+                        self?.banner = "上传没成功（\(r)），点左上切网页发"
+                        done(false)
+                    }
+                }
+            }
+            return
+        }
         var body = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if let att = attachmentText {
             body = body.isEmpty ? att : att + "\n\n" + body
@@ -140,7 +247,10 @@ final class ChatStore: ObservableObject {
                     self.attachmentText = r.text
                     self.attachmentLabel = r.label
                     self.attachmentDetail = r.detail
-                    self.banner = "已读取 \(r.label)：\(r.detail)"
+                    self.attachmentData = r.raw
+                    self.attachmentName = r.fileName
+                    self.attachmentMime = r.mime
+                    self.banner = r.raw == nil ? "已读取 \(r.label)：\(r.detail)" : "已添加 \(r.label)，发送时原样上传"
                 }
             } catch {
                 DispatchQueue.main.async {
@@ -154,6 +264,9 @@ final class ChatStore: ObservableObject {
         attachmentText = nil
         attachmentLabel = nil
         attachmentDetail = nil
+        attachmentData = nil
+        attachmentName = nil
+        attachmentMime = nil
     }
 
     func showHistory() {
@@ -192,6 +305,7 @@ final class ChatStore: ObservableObject {
 
 struct RootView: View {
     @StateObject private var store = ChatStore()
+    @StateObject private var theme = Theme()
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
@@ -202,7 +316,7 @@ struct RootView: View {
                 .ignoresSafeArea()
 
             if !store.rawMode {
-                NativeChatView(store: store)
+                NativeChatView(store: store, theme: theme)
             } else {
                 VStack {
                     Spacer()
@@ -237,36 +351,19 @@ struct RootView: View {
 
 struct NativeChatView: View {
     @ObservedObject var store: ChatStore
+    @ObservedObject var theme: Theme
     @State private var draft = ""
     @State private var showPicker = false
+    @State private var showFontPicker = false
+    @State private var showTopics = false
+    @State private var showSettings = false
+    @State private var showPhoto = false
     @State private var expanded = Set<String>()
     @Environment(\.colorScheme) private var scheme
 
-    private var pageBg: Color {
-        scheme == .dark ? Color(red: 0.067, green: 0.067, blue: 0.067) : Color(red: 0.929, green: 0.929, blue: 0.929)
-    }
-    private var barBg: Color {
-        scheme == .dark ? Color(red: 0.102, green: 0.102, blue: 0.102) : Color(red: 0.949, green: 0.949, blue: 0.949)
-    }
-    private var inputBg: Color {
-        scheme == .dark ? Color(red: 0.173, green: 0.173, blue: 0.173) : .white
-    }
-    private var textColor: Color {
-        scheme == .dark ? Color(white: 0.92) : Color(red: 0.09, green: 0.09, blue: 0.09)
-    }
-    private var mineBg: Color {
-        scheme == .dark ? Color(red: 0.18, green: 0.49, blue: 0.33) : Color(red: 0.584, green: 0.925, blue: 0.412)
-    }
-    private var otherBg: Color {
-        scheme == .dark ? Color(red: 0.122, green: 0.122, blue: 0.122) : .white
-    }
-    private var thinkBg: Color {
-        scheme == .dark ? Color(red: 0.098, green: 0.098, blue: 0.098) : Color(red: 0.96, green: 0.96, blue: 0.96)
-    }
-    private var mineText: Color {
-        scheme == .dark ? .white : Color(red: 0.07, green: 0.07, blue: 0.07)
-    }
     private let green = Color(red: 0.027, green: 0.65, blue: 0.32)
+
+    private var textColor: Color { theme.aiText }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -274,40 +371,80 @@ struct NativeChatView: View {
             messageList
             inputBar
         }
-        .background(pageBg.ignoresSafeArea())
+        .background(backgroundLayer)
         .sheet(isPresented: $showPicker) {
-            FilePicker { url in
-                store.attach(url: url)
+            FilePicker(types: [.item]) { url in store.attach(url: url) }
+        }
+        .sheet(isPresented: $showFontPicker) {
+            FilePicker(types: [.font, UTType(filenameExtension: "ttf") ?? .data,
+                               UTType(filenameExtension: "otf") ?? .data]) { url in
+                do { try theme.importFont(from: url); store.banner = "字体已导入：\(theme.fontName ?? "")" }
+                catch { store.banner = error.localizedDescription }
+            }
+        }
+        .sheet(isPresented: $showTopics) {
+            TopicSheet(store: store)
+        }
+        .sheet(isPresented: $showSettings) {
+            SettingsView(store: store, theme: theme,
+                         pickFont: { showFontPicker = true },
+                         pickPhoto: { showPhoto = true })
+        }
+        .sheet(isPresented: $showPhoto) {
+            PhotoPicker { img in theme.setBackground(img) }
+        }
+    }
+
+    private var backgroundLayer: some View {
+        ZStack {
+            theme.pageBg.ignoresSafeArea()
+            if let img = theme.bgImage {
+                Image(uiImage: img)
+                    .resizable()
+                    .scaledToFill()
+                    .opacity(theme.bgOpacity)
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+                    .clipped()
             }
         }
     }
 
     private var header: some View {
         ZStack {
-            barBg
+            theme.topBar
             HStack(spacing: 0) {
-                Button { store.showHistory() } label: {
-                    Image(systemName: "line.3.horizontal")
-                        .font(.system(size: 19, weight: .semibold))
-                        .frame(width: 52, height: 44)
+                HStack(spacing: 2) {
+                    Button { showTopics = true; store.loadTopics() } label: {
+                        Image(systemName: "list.bullet")
+                            .font(.system(size: 17, weight: .semibold))
+                            .frame(width: 40, height: 44)
+                    }
+                    Button { store.newChat() } label: {
+                        Image(systemName: "square.and.pencil")
+                            .font(.system(size: 18, weight: .semibold))
+                            .frame(width: 40, height: 44)
+                    }
+                    Button { showSettings = true } label: {
+                        Image(systemName: "gearshape")
+                            .font(.system(size: 18, weight: .semibold))
+                            .frame(width: 40, height: 44)
+                    }
                 }
                 Spacer(minLength: 0)
                 Text(store.title)
-                    .font(.system(size: 17, weight: .semibold))
+                    .font(theme.font(16).weight(.semibold))
                     .lineLimit(1)
                     .truncationMode(.middle)
-                    .foregroundColor(textColor)
+                    .foregroundColor(theme.aiText)
+                    .padding(.horizontal, 4)
                 Spacer(minLength: 0)
-                Button { store.newChat() } label: {
-                    Image(systemName: "square.and.pencil")
-                        .font(.system(size: 19, weight: .semibold))
-                        .frame(width: 52, height: 44)
-                }
+                Color.clear.frame(width: 122, height: 44)
             }
-            .foregroundColor(textColor)
+            .foregroundColor(theme.aiText)
         }
         .frame(height: 44)
-        .overlay(Rectangle().frame(height: 0.5).foregroundColor(Color(white: scheme == .dark ? 0.22 : 0.87)), alignment: .bottom)
+        .overlay(Rectangle().frame(height: 0.5).foregroundColor(Color(white: 0.5).opacity(0.25)), alignment: .bottom)
     }
 
     private var messageList: some View {
@@ -316,7 +453,7 @@ struct NativeChatView: View {
                 LazyVStack(spacing: 10) {
                     if store.messages.isEmpty {
                         Text(store.loading ? "加载中…" : "发一条消息开始聊天")
-                            .font(.system(size: 14))
+                            .font(theme.font(14))
                             .foregroundColor(.secondary)
                             .padding(.top, 120)
                     }
@@ -343,52 +480,51 @@ struct NativeChatView: View {
             HStack {
                 Spacer(minLength: 46)
                 Text(m.text)
-                    .font(.system(size: 15.5))
-                    .foregroundColor(mineText)
+                    .font(theme.font(15.5))
+                    .foregroundColor(theme.myText)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 9)
-                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(mineBg))
+                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(theme.myBubble))
                     .frame(maxWidth: UIScreen.main.bounds.width * 0.78, alignment: .trailing)
             }
         } else if m.role == 2 {
-            HStack {
-                VStack(alignment: .leading, spacing: 6) {
+            // 思考过程：浅灰小字，默认就折叠成两三行，不再先弹出大段
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 3) {
                     Button {
-                        withAnimation(.easeInOut(duration: 0.18)) {
+                        withAnimation(.easeInOut(duration: 0.16)) {
                             if expanded.contains(m.id) { expanded.remove(m.id) } else { expanded.insert(m.id) }
                         }
                     } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "sparkles")
-                                .font(.system(size: 12))
-                            Text(expanded.contains(m.id) ? "收起思考过程" : "思考过程")
-                                .font(.system(size: 12, weight: .medium))
+                        HStack(spacing: 4) {
+                            Text("思考过程")
+                                .font(theme.font(11.5).weight(.medium))
                             Image(systemName: expanded.contains(m.id) ? "chevron.up" : "chevron.down")
-                                .font(.system(size: 10))
+                                .font(.system(size: 9))
                         }
-                        .foregroundColor(.secondary)
+                        .foregroundColor(Color(white: 0.5))
                     }
-                    if expanded.contains(m.id) {
-                        Text(m.text)
-                            .font(.system(size: 13))
-                            .foregroundColor(.secondary)
-                            .lineSpacing(2)
-                    }
+                    Text(m.text)
+                        .font(theme.font(12.5))
+                        .foregroundColor(Color(white: 0.58))
+                        .lineSpacing(2)
+                        .lineLimit(expanded.contains(m.id) ? nil : 2)
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(thinkBg))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(theme.aiBubble.opacity(0.45)))
                 .frame(maxWidth: UIScreen.main.bounds.width * 0.82, alignment: .leading)
                 Spacer(minLength: 46)
             }
         } else {
             HStack {
                 Text(m.text)
-                    .font(.system(size: 15.5))
-                    .foregroundColor(textColor)
+                    .font(theme.font(15.5))
+                    .foregroundColor(theme.aiText)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 9)
-                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(otherBg))
+                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(theme.aiBubble))
                     .frame(maxWidth: UIScreen.main.bounds.width * 0.78, alignment: .leading)
                 Spacer(minLength: 46)
             }
@@ -399,21 +535,26 @@ struct NativeChatView: View {
         VStack(spacing: 0) {
             if let b = store.banner {
                 HStack(spacing: 8) {
-                    Text(b).font(.system(size: 12)).foregroundColor(.secondary)
+                    Text(b).font(theme.font(12)).foregroundColor(.secondary).lineLimit(1)
                     Button("切网页") { store.rawMode = true }
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(theme.font(12).weight(.semibold))
                         .foregroundColor(green)
+                    Button { store.banner = nil } label: {
+                        Image(systemName: "xmark").font(.system(size: 10)).foregroundColor(.secondary)
+                    }
                 }
-                .padding(.vertical, 5)
+                .padding(.vertical, 4)
+                .padding(.horizontal, 4)
             }
 
             if let label = store.attachmentLabel {
                 HStack(spacing: 8) {
                     HStack(spacing: 5) {
-                        Image(systemName: "doc.zipper").font(.system(size: 12))
-                        Text(label).font(.system(size: 12)).lineLimit(1)
+                        Image(systemName: store.attachmentData == nil ? "doc.zipper" : "doc.fill")
+                            .font(.system(size: 12))
+                        Text(label).font(theme.font(12)).lineLimit(1)
                         if let d = store.attachmentDetail {
-                            Text(d).font(.system(size: 11)).foregroundColor(.secondary)
+                            Text(d).font(theme.font(11)).foregroundColor(.secondary)
                         }
                     }
                     .padding(.horizontal, 9)
@@ -445,11 +586,12 @@ struct NativeChatView: View {
 
             HStack(spacing: 8) {
                 TextField("发消息…", text: $draft)
-                    .font(.system(size: 16))
-                    .foregroundColor(textColor)
-                    .padding(.horizontal, 12)
+                    .font(theme.font(16))
+                    .foregroundColor(theme.aiText)
+                    .padding(.horizontal, 14)
                     .padding(.vertical, 10)
-                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(inputBg))
+                    .background(RoundedRectangle(cornerRadius: 19, style: .continuous)
+                        .fill(theme.aiBubble.opacity(0.9)))
                     .submitLabel(.send)
                     .onSubmit { submit() }
 
@@ -465,23 +607,23 @@ struct NativeChatView: View {
             }
             .padding(.horizontal, 10)
             .padding(.top, 5)
-            .padding(.bottom, 4)
+            .padding(.bottom, 6)
         }
-        .background(barBg)
-        .overlay(Rectangle().frame(height: 0.5).foregroundColor(Color(white: scheme == .dark ? 0.22 : 0.87)), alignment: .top)
+        .background(theme.bottomBar)
+        .overlay(Rectangle().frame(height: 0.5).foregroundColor(Color(white: 0.5).opacity(0.25)), alignment: .top)
     }
 
     private func pill(_ title: String, icon: String, on: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 4) {
                 Image(systemName: icon).font(.system(size: 11, weight: .medium))
-                Text(title).font(.system(size: 12, weight: on ? .semibold : .regular))
+                Text(title).font(theme.font(12).weight(on ? .semibold : .regular))
             }
             .foregroundColor(on ? green : .secondary)
             .padding(.horizontal, 9)
             .padding(.vertical, 5)
-            .background(Capsule().fill(on ? green.opacity(scheme == .dark ? 0.18 : 0.12) : Color.clear))
-            .overlay(Capsule().strokeBorder(on ? green.opacity(0.55) : Color(white: scheme == .dark ? 0.3 : 0.85), lineWidth: 0.5))
+            .background(Capsule().fill(on ? green.opacity(0.16) : Color.clear))
+            .overlay(Capsule().strokeBorder(on ? green.opacity(0.55) : Color(white: 0.5).opacity(0.35), lineWidth: 0.5))
         }
         .buttonStyle(.plain)
     }
@@ -495,6 +637,155 @@ struct NativeChatView: View {
         draft = ""
         store.send(t) { ok in
             if !ok { draft = t }
+        }
+    }
+}
+
+// MARK: - 话题列表（自己的 UI，不跳网页）
+struct TopicSheet: View {
+    @ObservedObject var store: ChatStore
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationView {
+            List {
+                Section {
+                    Button {
+                        store.newChat()
+                        dismiss()
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "plus.circle.fill").foregroundColor(.green)
+                            Text("开启新对话")
+                        }
+                    }
+                }
+                Section {
+                    if store.topicsLoading && store.topics.isEmpty {
+                        HStack { ProgressView(); Text("正在读取话题…").foregroundColor(.secondary) }
+                    }
+                    ForEach(store.topics) { t in
+                        Button {
+                            store.openTopic(t)
+                            dismiss()
+                        } label: {
+                            HStack(alignment: .top, spacing: 8) {
+                                Image(systemName: "bubble.left.and.bubble.right")
+                                    .font(.system(size: 13))
+                                    .foregroundColor(.secondary)
+                                    .padding(.top, 2)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(t.title).foregroundColor(.primary).lineLimit(2)
+                                    if !t.time.isEmpty {
+                                        Text(t.time).font(.system(size: 11)).foregroundColor(.secondary)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } header: {
+                    HStack {
+                        Text("历史话题")
+                        Spacer()
+                        Button { store.loadTopics() } label: {
+                            Image(systemName: "arrow.clockwise").font(.system(size: 12))
+                        }
+                    }
+                }
+            }
+            .navigationTitle("话题")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) { Button("关闭") { dismiss() } }
+            }
+        }
+    }
+}
+
+// MARK: - 设置
+struct SettingsView: View {
+    @ObservedObject var store: ChatStore
+    @ObservedObject var theme: Theme
+    @Environment(\.dismiss) private var dismiss
+    var pickFont: () -> Void
+    var pickPhoto: () -> Void
+
+    var body: some View {
+        NavigationView {
+            Form {
+                Section(header: Text("界面颜色")) {
+                    ColorPicker("顶栏颜色", selection: $theme.topBar, supportsOpacity: false)
+                    ColorPicker("底部条颜色", selection: $theme.bottomBar, supportsOpacity: false)
+                    ColorPicker("对话区底色", selection: $theme.pageBg, supportsOpacity: false)
+                }
+
+                Section(header: Text("气泡")) {
+                    ColorPicker("我的气泡", selection: $theme.myBubble, supportsOpacity: false)
+                    ColorPicker("我的文字", selection: $theme.myText, supportsOpacity: false)
+                    ColorPicker("AI 气泡", selection: $theme.aiBubble, supportsOpacity: false)
+                    ColorPicker("AI 文字", selection: $theme.aiText, supportsOpacity: false)
+                }
+
+                Section(header: Text("字体与背景")) {
+                    Button {
+                        dismiss()
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { pickFont() }
+                    } label: {
+                        HStack {
+                            Text("导入字体")
+                            Spacer()
+                            Text(theme.fontName == nil ? "系统默认" : "已自定义").foregroundColor(.secondary)
+                        }
+                    }
+                    if theme.fontName != nil {
+                        Button("恢复系统字体") { theme.resetFont() }.foregroundColor(.red)
+                    }
+
+                    Button {
+                        dismiss()
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { pickPhoto() }
+                    } label: {
+                        HStack {
+                            Text("从相册选背景图")
+                            Spacer()
+                            Text(theme.bgImage == nil ? "无" : "已设置").foregroundColor(.secondary)
+                        }
+                    }
+                    if theme.bgImage != nil {
+                        HStack {
+                            Text("背景不透明度")
+                            Slider(value: $theme.bgOpacity, in: 0.05...1)
+                        }
+                        Button("清除背景图") { theme.clearBackground() }.foregroundColor(.red)
+                    }
+                }
+
+                Section(header: Text("AI 人设")) {
+                    TextEditor(text: $store.persona)
+                        .frame(minHeight: 90)
+                        .font(.system(size: 14))
+                }
+
+                Section(header: Text("注意事项")) {
+                    TextEditor(text: $store.notes)
+                        .frame(minHeight: 90)
+                        .font(.system(size: 14))
+                }
+
+                Section(header: Text("静默注入（让 AI 不回）"), footer: Text("每隔一段时间把人设和注意事项作为一条消息发进去，发完立刻停止生成，AI 不会回复，只用来维持设定。")) {
+                    Toggle("开启静默注入", isOn: $store.silentOn)
+                    HStack {
+                        Text("间隔")
+                        Spacer()
+                        Text("\(Int(store.silentMinutes)) 分钟").foregroundColor(.secondary)
+                    }
+                    Slider(value: $store.silentMinutes, in: 1...60, step: 1)
+                    Button("现在注入一次") { store.injectSilently() }
+                }
+            }
+            .navigationTitle("设置")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .navigationBarTrailing) { Button("完成") { dismiss() } } }
         }
     }
 }
@@ -689,23 +980,113 @@ struct EngineView: UIViewRepresentable {
         return f;
       }
 
+      function setText(ta, t){
+        try{
+          var proto = Object.getPrototypeOf(ta);
+          var desc = Object.getOwnPropertyDescriptor(proto, 'value');
+          if (desc && desc.set) desc.set.call(ta, t);
+          else ta.value = t;
+        }catch(e){ ta.value = t; }
+        ta.dispatchEvent(new Event('input', {bubbles:true}));
+        ta.dispatchEvent(new Event('change', {bubbles:true}));
+      }
+
+      function stopGen(){
+        var nodes = document.querySelectorAll('button,[role="button"],div');
+        for (var i = 0; i < nodes.length; i++){
+          var el = nodes[i];
+          var lab = (el.getAttribute && (el.getAttribute('aria-label') || el.getAttribute('title'))) || '';
+          var t = (el.innerText || '').trim();
+          if (t.length > 6) continue;
+          if (/停止|stop/i.test(lab + ' ' + t)){ press(el); return true; }
+        }
+        // 兜底：发送键位置上出现方块图标的「停止」
+        var b = findSend();
+        if (b && b.querySelector('svg')){ press(b); return true; }
+        return false;
+      }
+
+      function fmtDate(v){
+        if (!v) return '';
+        var n = Number(v);
+        if (!isNaN(n) && v !== ''){ if (String(v).length <= 10) n = n * 1000; }
+        var d = new Date(isNaN(n) || v === '' ? v : n);
+        if (isNaN(d.getTime())) return '';
+        return (d.getMonth() + 1) + '月' + d.getDate() + '日';
+      }
+
+      async function sessions(){
+        try{
+          var tok = localStorage.getItem('userToken') || '';
+          var hdrs = {'Content-Type':'application/json'};
+          if (tok) hdrs['Authorization'] = 'Bearer ' + tok.replace(/^Bearer\s+/,'');
+          var r = await fetch('/api/v0/chat_session/fetch_page', {
+            method:'POST', credentials:'include', headers: hdrs,
+            body: JSON.stringify({count: 40})
+          });
+          var j = await r.json();
+          var arr = [];
+          try{ arr = j.data.biz_data.chat_sessions || j.data.chat_sessions || j.chat_sessions || []; }catch(e){ arr = []; }
+          if (!arr.length && j.data && j.data.biz_data && j.data.biz_data.sessions) arr = j.data.biz_data.sessions;
+          var out = [];
+          for (var i = 0; i < arr.length; i++){
+            var it = arr[i] || {};
+            var id = it.id || it.session_id || it.chat_session_id || '';
+            if (!id) continue;
+            out.push({id: String(id), title: it.title || it.name || '未命名对话',
+                      time: fmtDate(it.updated_at || it.update_time || it.created_at)});
+          }
+          window.webkit.messageHandlers.qx.postMessage('topics:' + JSON.stringify(out));
+          return 'ok';
+        }catch(e){
+          try{ window.webkit.messageHandlers.qx.postMessage('topics:[]'); }catch(e2){}
+          return 'err';
+        }
+      }
+
       window.__Q = {
         read: read,
         send: function(t){
           var ta = document.querySelector('textarea');
           if (!ta) return 'notextarea';
-          try{
-            var proto = Object.getPrototypeOf(ta);
-            var desc = Object.getOwnPropertyDescriptor(proto, 'value');
-            if (desc && desc.set) desc.set.call(ta, t);
-            else ta.value = t;
-          }catch(e){ ta.value = t; }
-          ta.dispatchEvent(new Event('input', {bubbles:true}));
-          ta.dispatchEvent(new Event('change', {bubbles:true}));
+          setText(ta, t);
           var btn = findSend();
           if (!btn) return 'nobtn';
           press(btn);
           return 'ok';
+        },
+        inject: function(t){
+          var ta = document.querySelector('textarea');
+          if (!ta) return 'notextarea';
+          setText(ta, t);
+          var btn = findSend();
+          if (!btn) return 'nobtn';
+          press(btn);
+          setTimeout(function(){ stopGen(); }, 240);
+          return 'ok';
+        },
+        stop: function(){ return stopGen() ? 'ok' : 'nobtn'; },
+        upload: function(name, mime, b64, text){
+          var inputs = document.querySelectorAll('input[type="file"]');
+          if (!inputs.length) return 'noinput';
+          try{
+            var bin = atob(b64);
+            var u8 = new Uint8Array(bin.length);
+            for (var i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+            var file = new File([u8], name, {type: mime || 'application/octet-stream'});
+            var dt = new DataTransfer();
+            dt.items.add(file);
+            var inp = inputs[0];
+            try{ Object.defineProperty(inp, 'files', {value: dt.files, configurable: true}); }
+            catch(e){ inp.files = dt.files; }
+            inp.dispatchEvent(new Event('input', {bubbles:true}));
+            inp.dispatchEvent(new Event('change', {bubbles:true}));
+            setTimeout(function(){
+              if (text) { var ta = document.querySelector('textarea'); if (ta) setText(ta, text); }
+              setTimeout(function(){ var b = findSend(); if (b) press(b); }, 1200);
+            }, 600);
+            return 'ok';
+          }catch(e){ return 'uerr'; }
         },
         toggle: function(kind){
           if (kind === 'think') return pressByText('深度思考');
@@ -743,7 +1124,8 @@ struct EngineView: UIViewRepresentable {
           if (best){ press(best); return 'ok'; }
           return 'nobtn';
         },
-        newchat: function(){ location.href = 'https://chat.deepseek.com/'; }
+        newchat: function(){ location.href = 'https://chat.deepseek.com/'; },
+        sessions: sessions
       };
 
       var lastHref = location.href;
@@ -794,6 +1176,9 @@ struct EngineView: UIViewRepresentable {
             if s.hasPrefix("nav:") {
                 let href = String(s.dropFirst(4))
                 DispatchQueue.main.async { self.store.onNav(href) }
+            } else if s.hasPrefix("topics:") {
+                let json = String(s.dropFirst(7))
+                DispatchQueue.main.async { self.store.onTopics(json: json) }
             }
         }
 
@@ -815,11 +1200,10 @@ struct EngineView: UIViewRepresentable {
 
 
 struct FilePicker: UIViewControllerRepresentable {
+    var types: [UTType] = [.item]
     var onPick: (URL) -> Void
 
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        var types: [UTType] = [.zip, .plainText, .text]
-        if let json = UTType(filenameExtension: "json") { types.append(json) }
         let vc = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: true)
         vc.allowsMultipleSelection = false
         vc.delegate = context.coordinator
@@ -836,6 +1220,34 @@ struct FilePicker: UIViewControllerRepresentable {
 
         func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
             if let u = urls.first { onPick(u) }
+        }
+    }
+}
+
+
+struct PhotoPicker: UIViewControllerRepresentable {
+    var onPick: (UIImage) -> Void
+    @Environment(\.presentationMode) private var presentation
+
+    func makeUIViewController(context: Context) -> UIImagePickerController {
+        let vc = UIImagePickerController()
+        vc.sourceType = .photoLibrary
+        vc.delegate = context.coordinator
+        return vc
+    }
+
+    func updateUIViewController(_ uiViewController: UIImagePickerController, context: Context) {}
+
+    func makeCoordinator() -> Coordinator { Coordinator(onPick: onPick) }
+
+    final class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
+        let onPick: (UIImage) -> Void
+        init(onPick: @escaping (UIImage) -> Void) { self.onPick = onPick }
+
+        func imagePickerController(_ picker: UIImagePickerController,
+                                   didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
+            if let img = info[.originalImage] as? UIImage { onPick(img) }
+            picker.dismiss(animated: true)
         }
     }
 }

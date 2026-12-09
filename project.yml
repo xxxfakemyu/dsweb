@@ -43,5 +43,7 @@ targets:
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
         ITSAppUsesNonExemptEncryption: false
+        NSPhotoLibraryUsageDescription: 需要访问相册来选择聊天背景图
+        NSPhotoLibraryAddUsageDescription: 需要保存图片
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true

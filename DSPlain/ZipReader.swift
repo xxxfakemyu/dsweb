@@ -113,9 +113,12 @@ enum AttachmentLoader {
     }
 
     struct Result {
-        let text: String
+        let text: String?
         let label: String
         let detail: String
+        let raw: Data?
+        let fileName: String
+        let mime: String
     }
 
     static func load(url: URL) throws -> Result {
@@ -151,7 +154,8 @@ enum AttachmentLoader {
             let body = parts.joined(separator: "\n")
             return Result(text: "这是压缩包 \(name) 里的文本内容：\n" + body,
                           label: name,
-                          detail: "\(files) 个文本文件 · 约 \(max(1, used / 500)) 字")
+                          detail: "\(files) 个文本文件 · 约 \(max(1, used / 500)) 字",
+                          raw: nil, fileName: name, mime: "application/zip")
         }
 
         if textExtensions.contains(ext) {
@@ -161,10 +165,43 @@ enum AttachmentLoader {
             let body = String(trimmed.prefix(40_000))
             return Result(text: "这是文件 \(name) 的内容：\n" + body,
                           label: name,
-                          detail: "约 \(max(1, body.count / 500)) 字")
+                          detail: "约 \(max(1, body.count / 500)) 字",
+                          raw: nil, fileName: name, mime: "text/plain")
         }
 
-        throw LoadError.unsupported
+        // 其他类型：不打字，直接原样上传给网页
+        return Result(text: nil, label: name, detail: prettySize(data.count),
+                      raw: data, fileName: name, mime: mimeType(for: ext))
+    }
+
+    private static func prettySize(_ n: Int) -> String {
+        if n < 1024 { return "\(n) B" }
+        if n < 1024 * 1024 { return String(format: "%.0f KB", Double(n) / 1024) }
+        return String(format: "%.1f MB", Double(n) / 1024 / 1024)
+    }
+
+    static func mimeType(for ext: String) -> String {
+        switch ext {
+        case "png": return "image/png"
+        case "jpg", "jpeg": return "image/jpeg"
+        case "gif": return "image/gif"
+        case "webp": return "image/webp"
+        case "heic": return "image/heic"
+        case "pdf": return "application/pdf"
+        case "zip": return "application/zip"
+        case "doc": return "application/msword"
+        case "docx": return "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        case "xls": return "application/vnd.ms-excel"
+        case "xlsx": return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        case "ppt": return "application/vnd.ms-powerpoint"
+        case "pptx": return "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+        case "mp3": return "audio/mpeg"
+        case "mp4": return "video/mp4"
+        case "mov": return "video/quicktime"
+        case "json": return "application/json"
+        case "txt", "md", "csv": return "text/plain"
+        default: return "application/octet-stream"
+        }
     }
 
     private static func decodeText(_ data: Data) -> String {
