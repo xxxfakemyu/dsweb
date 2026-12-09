@@ -1,5 +1,6 @@
 import SwiftUI
 import WebKit
+import UniformTypeIdentifiers
 
 @main
 struct DSApp: App {
@@ -26,6 +27,9 @@ final class ChatStore: ObservableObject {
     @Published var banner: String?
     @Published var thinkOn = false
     @Published var searchOn = false
+    @Published var attachmentText: String?
+    @Published var attachmentLabel: String?
+    @Published var attachmentDetail: String?
 
     private var timer: Timer?
     private var lastSig = ""
@@ -82,7 +86,11 @@ final class ChatStore: ObservableObject {
     }
 
     func send(_ text: String, done: @escaping (Bool) -> Void) {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        var body = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let att = attachmentText {
+            body = body.isEmpty ? att : att + "\n\n" + body
+        }
+        let trimmed = body
         if trimmed.isEmpty { done(false); return }
         let lit = (try? JSONSerialization.data(withJSONObject: trimmed, options: .fragmentsAllowed))
             .flatMap { String(data: $0, encoding: .utf8) } ?? "\"\""
@@ -92,6 +100,7 @@ final class ChatStore: ObservableObject {
             DispatchQueue.main.async {
                 if r == "ok" {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    self?.clearAttachment()
                     self?.banner = nil
                     done(true)
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { self?.pull() }
@@ -123,9 +132,28 @@ final class ChatStore: ObservableObject {
         }
     }
 
-    func attachFile() {
-        rawMode = true
-        banner = "在网页里点回形针选图片或文件，选完点右下角返回"
+    func attach(url: URL) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                let r = try AttachmentLoader.load(url: url)
+                DispatchQueue.main.async {
+                    self.attachmentText = r.text
+                    self.attachmentLabel = r.label
+                    self.attachmentDetail = r.detail
+                    self.banner = "已读取 \(r.label)：\(r.detail)"
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self.banner = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    func clearAttachment() {
+        attachmentText = nil
+        attachmentLabel = nil
+        attachmentDetail = nil
     }
 
     func showHistory() {
@@ -210,6 +238,7 @@ struct RootView: View {
 struct NativeChatView: View {
     @ObservedObject var store: ChatStore
     @State private var draft = ""
+    @State private var showPicker = false""
     @State private var expanded = Set<String>()
     @Environment(\.colorScheme) private var scheme
 
@@ -246,6 +275,11 @@ struct NativeChatView: View {
             inputBar
         }
         .background(pageBg.ignoresSafeArea())
+        .sheet(isPresented: $showPicker) {
+            FilePicker { url in
+                store.attach(url: url)
+            }
+        }
     }
 
     private var header: some View {
@@ -373,13 +407,36 @@ struct NativeChatView: View {
                 .padding(.vertical, 5)
             }
 
+            if let label = store.attachmentLabel {
+                HStack(spacing: 8) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "doc.zipper").font(.system(size: 12))
+                        Text(label).font(.system(size: 12)).lineLimit(1)
+                        if let d = store.attachmentDetail {
+                            Text(d).font(.system(size: 11)).foregroundColor(.secondary)
+                        }
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .background(Capsule().fill(Color(white: scheme == .dark ? 0.18 : 0.92)))
+                    Button { store.clearAttachment() } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 14))
+                            .foregroundColor(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 12)
+                .padding(.top, 6)
+            }
+
             HStack(spacing: 14) {
                 pill("深度思考", icon: "brain", on: store.thinkOn) { store.toggle("think") }
                 pill("联网搜索", icon: "globe", on: store.searchOn) { store.toggle("search") }
-                Button { store.attachFile() } label: {
+                Button { showPicker = true } label: {
                     Image(systemName: "paperclip")
                         .font(.system(size: 15, weight: .medium))
-                        .foregroundColor(.secondary)
+                        .foregroundColor(store.attachmentLabel == nil ? .secondary : green)
                 }
                 Spacer(minLength: 0)
             }
@@ -403,8 +460,8 @@ struct NativeChatView: View {
                         .frame(width: 34, height: 34)
                         .background(Circle().fill(green))
                 }
-                .opacity(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.45 : 1)
-                .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .opacity(canSend ? 1 : 0.45)
+                .disabled(!canSend)
             }
             .padding(.horizontal, 10)
             .padding(.top, 5)
@@ -427,6 +484,10 @@ struct NativeChatView: View {
             .overlay(Capsule().strokeBorder(on ? green.opacity(0.55) : Color(white: scheme == .dark ? 0.3 : 0.85), lineWidth: 0.5))
         }
         .buttonStyle(.plain)
+    }
+
+    private var canSend: Bool {
+        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.attachmentLabel != nil
     }
 
     private func submit() {
@@ -748,6 +809,33 @@ struct EngineView: UIViewRepresentable {
                      windowFeatures: WKWindowFeatures) -> WKWebView? {
             if let url = navigationAction.request.url { webView.load(URLRequest(url: url)) }
             return nil
+        }
+    }
+}
+
+
+struct FilePicker: UIViewControllerRepresentable {
+    var onPick: (URL) -> Void
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        var types: [UTType] = [.zip, .plainText, .text]
+        if let json = UTType(filenameExtension: "json") { types.append(json) }
+        let vc = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: true)
+        vc.allowsMultipleSelection = false
+        vc.delegate = context.coordinator
+        return vc
+    }
+
+    func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
+
+    func makeCoordinator() -> Coordinator { Coordinator(onPick: onPick) }
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let onPick: (URL) -> Void
+        init(onPick: @escaping (URL) -> Void) { self.onPick = onPick }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            if let u = urls.first { onPick(u) }
         }
     }
 }
