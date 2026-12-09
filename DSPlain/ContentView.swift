@@ -71,6 +71,9 @@ final class ChatStore: ObservableObject {
         didSet { UserDefaults.standard.set(humanStyleOn, forKey: "qx.humanStyle") }
     }
     @Published var typing = false
+    @Published var splitSend: Bool = UserDefaults.standard.object(forKey: "qx.splitSend") as? Bool ?? false {
+        didSet { UserDefaults.standard.set(splitSend, forKey: "qx.splitSend") }
+    }
 
     @Published var personaEveryMsg: Bool = UserDefaults.standard.object(forKey: "qx.personaEvery") as? Bool ?? true {
         didSet { UserDefaults.standard.set(personaEveryMsg, forKey: "qx.personaEvery") }
@@ -288,6 +291,10 @@ final class ChatStore: ObservableObject {
     }
 
     func send(_ text: String, done: @escaping (Bool) -> Void) {
+        if splitSend && attachments.isEmpty {
+            let segs = splitMessage(text)
+            if segs.count > 1 { sendSegments(segs, done: done); return }
+        }
         var delay: Double = 0
         let chars = text.count
         if humanDelayOn {
@@ -303,6 +310,59 @@ final class ChatStore: ObservableObject {
             self?.typing = false
             self?.sendNow(text, done: done)
         }
+    }
+
+    private func splitMessage(_ text: String) -> [String] {
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard clean.count > 24 else { return [clean] }
+        var raw: [String] = []
+        for line in clean.components(separatedBy: .newlines) where !line.trimmingCharacters(in: .whitespaces).isEmpty {
+            raw.append(line.trimmingCharacters(in: .whitespaces))
+        }
+        if raw.count == 1 {
+            var buf = ""
+            for ch in clean {
+                buf.append(ch)
+                if "。！？!?；;".contains(ch) || buf.count >= 46 {
+                    raw.append(buf)
+                    buf = ""
+                }
+            }
+            if !buf.isEmpty { raw.append(buf) }
+        }
+        var merged: [String] = []
+        for piece in raw {
+            if let last = merged.last, last.count + piece.count <= 70 {
+                merged[merged.count - 1] = last + "\n" + piece
+            } else {
+                merged.append(piece)
+            }
+        }
+        if merged.count > 4 {
+            let head = merged.prefix(3).joined(separator: "\n")
+            let tail = merged.dropFirst(3).joined(separator: "\n")
+            return [head, tail]
+        }
+        return merged
+    }
+
+    private func sendSegments(_ segs: [String], done: @escaping (Bool) -> Void) {
+        typing = true
+        var idx = 0
+        func step() {
+            if idx >= segs.count - 1 {
+                typing = false
+                sendNow(segs[idx], done: done)
+                return
+            }
+            let seg = segs[idx]
+            idx += 1
+            let lit = (try? JSONSerialization.data(withJSONObject: seg, options: .fragmentsAllowed))
+                .flatMap { String(data: $0, encoding: .utf8) } ?? "\"\""
+            engine?.evaluateJavaScript("(window.__Q && window.__Q.inject) ? window.__Q.inject(\(lit)) : 'nojs'", completionHandler: nil)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { step() }
+        }
+        step()
     }
 
     private func sendNow(_ text: String, done: @escaping (Bool) -> Void) {
@@ -1090,6 +1150,7 @@ struct SettingsView: View {
                 Section(header: Text("活人感"), footer: Text("发送前先停顿一会儿并显示「正在输入」，越长的消息等得越久；同时让回复更口语、更像微信聊天。")) {
                     Toggle("随机延迟发送", isOn: $store.humanDelayOn)
                     Toggle("真人语气", isOn: $store.humanStyleOn)
+                    Toggle("长消息分段发送", isOn: $store.splitSend)
                 }
 
                 Section(header: Text("AI 人设"), footer: Text("开启「每条消息都附带」后，每次发送都会把人设和注意事项一起带上，最稳；关掉则只按静默注入的间隔补一次。")) {
@@ -1439,9 +1500,21 @@ struct EngineView: UIViewRepresentable {
         },
         stop: function(){ return stopGen() ? 'ok' : 'nobtn'; },
         upload: function(files, text){
-          var inputs = document.querySelectorAll('input[type="file"]');
-          if (!inputs.length) return 'noinput';
-          try{
+          function attachBtn(){
+            var nodes = document.querySelectorAll('button,[role="button"],div,span');
+            for (var i = 0; i < nodes.length; i++){
+              var el = nodes[i];
+              var lab = (el.getAttribute && (el.getAttribute('aria-label') || el.getAttribute('title'))) || '';
+              var t = (el.innerText || '').trim();
+              if (t.length > 8) continue;
+              if (/上传|附件|文件|attach|upload/i.test(lab + ' ' + t)) return el;
+            }
+            return null;
+          }
+          function fileInputs(){
+            return Array.prototype.slice.call(document.querySelectorAll('input[type="file"]'));
+          }
+          function buildDT(){
             var dt = new DataTransfer();
             for (var k = 0; k < files.length; k++){
               var f = files[k];
@@ -1450,16 +1523,37 @@ struct EngineView: UIViewRepresentable {
               for (var i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
               dt.items.add(new File([u8], f.name, {type: f.mime || 'application/octet-stream'}));
             }
-            var inp = inputs[0];
-            try{ Object.defineProperty(inp, 'files', {value: dt.files, configurable: true}); }
-            catch(e){ inp.files = dt.files; }
-            inp.dispatchEvent(new Event('input', {bubbles:true}));
-            inp.dispatchEvent(new Event('change', {bubbles:true}));
+            return dt;
+          }
+          function push(){
+            var inputs = fileInputs();
+            if (!inputs.length) return 'noinput';
+            var dt = buildDT();
+            var ok = false;
+            for (var k = 0; k < inputs.length; k++){
+              var inp = inputs[k];
+              try { inp.removeAttribute('accept'); inp.setAttribute('multiple','multiple'); } catch(e){}
+              try { inp.files = dt.files; ok = true; }
+              catch(e){
+                try { Object.defineProperty(inp, 'files', {value: dt.files, configurable: true}); ok = true; } catch(e2){}
+              }
+              try{
+                inp.dispatchEvent(new Event('input', {bubbles:true}));
+                inp.dispatchEvent(new Event('change', {bubbles:true}));
+              }catch(e){}
+              if (ok) break;
+            }
+            if (!ok) return 'nofiles';
             setTimeout(function(){
               if (text) { var ta = document.querySelector('textarea'); if (ta) setText(ta, text); }
-              setTimeout(function(){ var b = findSend(); if (b) press(b); }, 1400);
-            }, 700);
+              setTimeout(function(){ var b = findSend(); if (b) press(b); }, 1500);
+            }, 800);
             return 'ok';
+          }
+          try{
+            var btn = attachBtn();
+            if (btn) { press(btn); setTimeout(push, 500); return 'ok'; }
+            return push();
           }catch(e){ return 'uerr'; }
         },
         toggle: function(kind){
