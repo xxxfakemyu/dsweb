@@ -321,7 +321,7 @@ final class ChatStore: ObservableObject {
             }
             let json = (try? JSONSerialization.data(withJSONObject: [files, payload], options: .fragmentsAllowed))
                 .flatMap { String(data: $0, encoding: .utf8) } ?? "[[],\"\"]"
-            let code = "(window.__Q && window.__Q.upload) ? window.__Q.upload(\\(json)) : 'nojs'"
+            let code = "(window.__Q && window.__Q.upload) ? window.__Q.upload(\(json)) : 'nojs'"
             engine?.evaluateJavaScript(code) { [weak self] v, _ in
                 let r = (v as? String) ?? "err"
                 DispatchQueue.main.async {
@@ -756,7 +756,7 @@ struct NativeChatView: View {
                         .padding(.vertical, 9)
                         .padding(.trailing, 4)
                         .background(bubbleBackground(mine: true))
-                        .clipShape(BubbleShape(mine: true))
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
                 .frame(maxWidth: UIScreen.main.bounds.width * 0.8, alignment: .trailing)
             }
