@@ -98,7 +98,7 @@ struct PluginListView: View {
             PluginEditor(plugins: plugins)
         }
         .sheet(isPresented: $showFile) {
-            FilePicker(types: [.item]) { url in
+            FilePicker(types: [.item], onPick: { url in
                 let access = url.startAccessingSecurityScopedResource()
                 defer { if access { url.stopAccessingSecurityScopedResource() } }
                 if let code = try? String(contentsOf: url, encoding: .utf8) {
@@ -107,8 +107,7 @@ struct PluginListView: View {
                           let code = String(data: data, encoding: .utf8) {
                     plugins.add(name: url.deletingPathExtension().lastPathComponent, code: code)
                 }
-            }
-        }
+            })
     }
 }
 

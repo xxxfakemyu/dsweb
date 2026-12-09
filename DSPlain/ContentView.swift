@@ -1,6 +1,7 @@
 import SwiftUI
 import WebKit
 import UniformTypeIdentifiers
+import PhotosUI
 
 @main
 struct DSApp: App {
@@ -9,6 +10,16 @@ struct DSApp: App {
             RootView()
         }
     }
+}
+
+struct Attachment: Identifiable, Equatable {
+    let id = UUID()
+    let label: String
+    let detail: String
+    let text: String?
+    let data: Data?
+    let name: String
+    let mime: String
 }
 
 struct Topic: Identifiable, Equatable {
@@ -33,12 +44,7 @@ final class ChatStore: ObservableObject {
     @Published var banner: String?
     @Published var thinkOn = false
     @Published var searchOn = false
-    @Published var attachmentText: String?
-    @Published var attachmentLabel: String?
-    @Published var attachmentDetail: String?
-    @Published var attachmentData: Data?
-    @Published var attachmentName: String?
-    @Published var attachmentMime: String?
+    @Published var attachments: [Attachment] = []
 
     @Published var stamps: [String: Date] = [:]
     @Published var readIDs: Set<String> = []
@@ -230,15 +236,13 @@ final class ChatStore: ObservableObject {
                 let role = (obj["role"] as? Int) ?? 1
                 let text = ((obj["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 if text.isEmpty { continue }
-                if role == 0 && (text.hasPrefix("（人设提醒") || text.hasPrefix("（继续，不要回复") || text.hasPrefix("（长期记忆")) {
+                var t = text
+                if role == 0, let r = t.range(of: "〔设定结束〕") {
+                    t = String(t[r.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                if role == 0 && (t.hasPrefix("（人设提醒") || t.hasPrefix("（继续，不要回复") || t.hasPrefix("（长期记忆")) {
                     continue
                 }
-                var t = text
-                if role == 0, let r = text.range(of: "〔设定结束〕") {
-                    t = String(text[r.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
-                }
-                if t == "〔设定结束〕" { t = "" }
-                if t.isEmpty { continue }
                 if role == 2 {
                     t = t.replacingOccurrences(of: "已思考", with: "")
                     t = t.trimmingCharacters(in: CharacterSet(charactersIn: "（）() 秒用时0123456789·"))
@@ -273,14 +277,22 @@ final class ChatStore: ObservableObject {
     }
 
     func send(_ text: String, done: @escaping (Bool) -> Void) {
-        if let data = attachmentData, let name = attachmentName {
-            let mime = attachmentMime ?? "application/octet-stream"
-            let b64 = data.base64EncodedString()
-            let msg = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            let args = [name, mime, b64, msg]
-            let json = (try? JSONSerialization.data(withJSONObject: args, options: .fragmentsAllowed))
-                .flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
-            let code = "(window.__Q && window.__Q.upload) ? window.__Q.upload(...\(json)) : 'nojs'"
+        let binaries = attachments.filter { $0.data != nil }
+        let textAtts = attachments.compactMap { $0.text }
+        var msgText = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !textAtts.isEmpty {
+            msgText = msgText.isEmpty ? textAtts.joined(separator: "\n\n") : textAtts.joined(separator: "\n\n") + "\n\n" + msgText
+        }
+        if !binaries.isEmpty {
+            let files = binaries.map { ["name": $0.name, "mime": $0.mime, "b64": ($0.data ?? Data()).base64EncodedString()] as [String: String] }
+            var payload = msgText
+            if personaEveryMsg {
+                let pb = personaBlock()
+                if !pb.isEmpty { payload = payload.isEmpty ? pb : pb + "\n〔设定结束〕\n" + payload }
+            }
+            let json = (try? JSONSerialization.data(withJSONObject: [files, payload], options: .fragmentsAllowed))
+                .flatMap { String(data: $0, encoding: .utf8) } ?? "[[],\"\"]"
+            let code = "(window.__Q && window.__Q.upload) ? window.__Q.upload(\\(json)) : 'nojs'"
             engine?.evaluateJavaScript(code) { [weak self] v, _ in
                 let r = (v as? String) ?? "err"
                 DispatchQueue.main.async {
@@ -298,10 +310,7 @@ final class ChatStore: ObservableObject {
             }
             return
         }
-        var body = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let att = attachmentText {
-            body = body.isEmpty ? att : att + "\n\n" + body
-        }
+        var body = msgText
         if personaEveryMsg {
             let pb = personaBlock()
             if !pb.isEmpty {
@@ -331,21 +340,17 @@ final class ChatStore: ObservableObject {
     }
 
     func toggle(_ kind: String) {
+        if kind == "think" { thinkOn.toggle() } else { searchOn.toggle() }
+        let on = (kind == "think") ? thinkOn : searchOn
+        let name = (kind == "think") ? "深度思考" : "联网搜索"
+        banner = "已\(on ? "开启" : "关闭")\(name)"
+        UIImpactFeedbackGenerator(style: .soft).impactOccurred()
         let code = "(window.__Q && window.__Q.toggle) ? window.__Q.toggle('\(kind)') : 'nojs'"
         engine?.evaluateJavaScript(code) { [weak self] v, _ in
             let r = (v as? String) ?? "err"
+            guard r != "ok" else { return }
             DispatchQueue.main.async {
-                guard let self = self else { return }
-                if r == "ok" {
-                    UIImpactFeedbackGenerator(style: .soft).impactOccurred()
-                    if kind == "think" { self.thinkOn.toggle() }
-                    if kind == "search" { self.searchOn.toggle() }
-                    let name = (kind == "think") ? "深度思考" : "联网搜索"
-                    let on = (kind == "think") ? self.thinkOn : self.searchOn
-                    self.banner = "已\(on ? "开启" : "关闭")\(name)"
-                } else {
-                    self.banner = "没找到网页里的开关，点下方切网页手动点"
-                }
+                self?.banner = "已\(on ? "开启" : "关闭")\(name)（网页里没找到开关，可能需手动切换）"
             }
         }
     }
@@ -355,29 +360,32 @@ final class ChatStore: ObservableObject {
             do {
                 let r = try AttachmentLoader.load(url: url)
                 DispatchQueue.main.async {
-                    self.attachmentText = r.text
-                    self.attachmentLabel = r.label
-                    self.attachmentDetail = r.detail
-                    self.attachmentData = r.raw
-                    self.attachmentName = r.fileName
-                    self.attachmentMime = r.mime
-                    self.banner = r.raw == nil ? "已读取 \(r.label)：\(r.detail)" : "已添加 \(r.label)，发送时原样上传"
+                    self.attachments.append(Attachment(label: r.label, detail: r.detail, text: r.text,
+                                                       data: r.raw, name: r.fileName, mime: r.mime))
+                    self.banner = r.raw == nil ? "已读取 \(r.label)" : "已添加 \(r.label)，发送时原样上传"
                 }
             } catch {
-                DispatchQueue.main.async {
-                    self.banner = error.localizedDescription
-                }
+                DispatchQueue.main.async { self.banner = error.localizedDescription }
             }
         }
     }
 
+    func attachImages(_ images: [UIImage]) {
+        for (i, img) in images.enumerated() {
+            guard let data = img.jpegData(compressionQuality: 0.8) else { continue }
+            let name = "图片\(i + 1).jpg"
+            attachments.append(Attachment(label: name, detail: "\(data.count / 1024) KB", text: nil,
+                                          data: data, name: name, mime: "image/jpeg"))
+        }
+        if !images.isEmpty { banner = "已添加 \(images.count) 张图片，发送时原样上传" }
+    }
+
+    func removeAttachment(_ id: UUID) {
+        attachments.removeAll { $0.id == id }
+    }
+
     func clearAttachment() {
-        attachmentText = nil
-        attachmentLabel = nil
-        attachmentDetail = nil
-        attachmentData = nil
-        attachmentName = nil
-        attachmentMime = nil
+        attachments.removeAll()
     }
 
     func showHistory() {
@@ -518,6 +526,8 @@ struct NativeChatView: View {
     @ObservedObject var plugins: PluginStore
     @FocusState private var inputFocused: Bool
     @State private var draft = ""
+    @State private var showAttachMenu = false
+    @State private var showAttachPhoto = false
     @State private var showPicker = false
     @State private var showFontPicker = false
     @State private var showTopics = false
@@ -539,14 +549,20 @@ struct NativeChatView: View {
             inputBar
         }
         .sheet(isPresented: $showPicker) {
-            FilePicker(types: [.item]) { url in store.attach(url: url) }
+            FilePicker(types: [.item], allowsMultiple: true,
+                       onPick: { url in store.attach(url: url) },
+                       onPickMany: { urls in urls.forEach { store.attach(url: $0) } })
+        }
+        .sheet(isPresented: $showAttachPhoto) {
+            MultiPhotoPicker { imgs in store.attachImages(imgs) }
         }
         .sheet(isPresented: $showFontPicker) {
             FilePicker(types: [.font, UTType(filenameExtension: "ttf") ?? .data,
-                               UTType(filenameExtension: "otf") ?? .data]) { url in
+                               UTType(filenameExtension: "otf") ?? .data],
+                       onPick: { url in
                 do { try theme.importFont(from: url); store.banner = "字体已导入：\(theme.fontName ?? "")" }
                 catch { store.banner = error.localizedDescription }
-            }
+            })
         }
         .sheet(isPresented: $showTopics) {
             TopicSheet(store: store)
@@ -626,6 +642,8 @@ struct NativeChatView: View {
                 .animation(.easeOut(duration: 0.22), value: store.messages)
             }
             .simultaneousGesture(TapGesture().onEnded { inputFocused = false })
+            .simultaneousGesture(DragGesture().onChanged { _ in inputFocused = false })
+            .onTapGesture { inputFocused = false }
             .onChange(of: store.messages.count) { _ in
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
                     withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("bottom", anchor: .bottom) }
@@ -730,37 +748,44 @@ struct NativeChatView: View {
                 .padding(.horizontal, 4)
             }
 
-            if let label = store.attachmentLabel {
-                HStack(spacing: 8) {
-                    HStack(spacing: 5) {
-                        Image(systemName: store.attachmentData == nil ? "doc.zipper" : "doc.fill")
-                            .font(.system(size: 12))
-                        Text(label).font(theme.font(12)).lineLimit(1)
-                        if let d = store.attachmentDetail {
-                            Text(d).font(theme.font(11)).foregroundColor(.secondary)
+            if !store.attachments.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(store.attachments) { att in
+                            HStack(spacing: 5) {
+                                Image(systemName: att.data == nil ? "doc.zipper" : "doc.fill")
+                                    .font(.system(size: 12))
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(att.label).font(theme.font(12)).lineLimit(1)
+                                    Text(att.detail).font(theme.font(10)).foregroundColor(.secondary).lineLimit(1)
+                                }
+                                Button { store.removeAttachment(att.id) } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .font(.system(size: 13))
+                                        .foregroundColor(.secondary)
+                                }
+                            }
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(Capsule().fill(Color(white: scheme == .dark ? 0.18 : 0.92)))
                         }
                     }
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 5)
-                    .background(Capsule().fill(Color(white: scheme == .dark ? 0.18 : 0.92)))
-                    Button { store.clearAttachment() } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 14))
-                            .foregroundColor(.secondary)
-                    }
-                    Spacer(minLength: 0)
                 }
                 .padding(.horizontal, 12)
                 .padding(.top, 6)
             }
-
             HStack(spacing: 14) {
                 pill("深度思考", icon: "brain", on: store.thinkOn) { store.toggle("think") }
                 pill("联网搜索", icon: "globe", on: store.searchOn) { store.toggle("search") }
-                Button { showPicker = true } label: {
+                Button { showAttachMenu = true } label: {
                     Image(systemName: "paperclip")
                         .font(.system(size: 15, weight: .medium))
-                        .foregroundColor(store.attachmentLabel == nil ? .secondary : green)
+                        .foregroundColor(store.attachments.isEmpty ? .secondary : green)
+                }
+                .confirmationDialog("添加附件", isPresented: $showAttachMenu, titleVisibility: .visible) {
+                    Button("从相册选图（可多选）") { showAttachPhoto = true }
+                    Button("从文件选（可多选）") { showPicker = true }
+                    Button("取消", role: .cancel) {}
                 }
                 Spacer(minLength: 0)
             }
@@ -837,7 +862,7 @@ struct NativeChatView: View {
     }
 
     private var canSend: Bool {
-        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.attachmentLabel != nil
+        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !store.attachments.isEmpty
     }
 
     private func submit() {
@@ -1362,16 +1387,18 @@ struct EngineView: UIViewRepresentable {
           return 'ok';
         },
         stop: function(){ return stopGen() ? 'ok' : 'nobtn'; },
-        upload: function(name, mime, b64, text){
+        upload: function(files, text){
           var inputs = document.querySelectorAll('input[type="file"]');
           if (!inputs.length) return 'noinput';
           try{
-            var bin = atob(b64);
-            var u8 = new Uint8Array(bin.length);
-            for (var i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
-            var file = new File([u8], name, {type: mime || 'application/octet-stream'});
             var dt = new DataTransfer();
-            dt.items.add(file);
+            for (var k = 0; k < files.length; k++){
+              var f = files[k];
+              var bin = atob(f.b64);
+              var u8 = new Uint8Array(bin.length);
+              for (var i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+              dt.items.add(new File([u8], f.name, {type: f.mime || 'application/octet-stream'}));
+            }
             var inp = inputs[0];
             try{ Object.defineProperty(inp, 'files', {value: dt.files, configurable: true}); }
             catch(e){ inp.files = dt.files; }
@@ -1379,8 +1406,8 @@ struct EngineView: UIViewRepresentable {
             inp.dispatchEvent(new Event('change', {bubbles:true}));
             setTimeout(function(){
               if (text) { var ta = document.querySelector('textarea'); if (ta) setText(ta, text); }
-              setTimeout(function(){ var b = findSend(); if (b) press(b); }, 1200);
-            }, 600);
+              setTimeout(function(){ var b = findSend(); if (b) press(b); }, 1400);
+            }, 700);
             return 'ok';
           }catch(e){ return 'uerr'; }
         },
@@ -1516,25 +1543,32 @@ struct EngineView: UIViewRepresentable {
 
 struct FilePicker: UIViewControllerRepresentable {
     var types: [UTType] = [.item]
+    var allowsMultiple: Bool = false
     var onPick: (URL) -> Void
+    var onPickMany: (([URL]) -> Void)? = nil
 
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
         let vc = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: true)
-        vc.allowsMultipleSelection = false
+        vc.allowsMultipleSelection = allowsMultiple
         vc.delegate = context.coordinator
         return vc
     }
 
     func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
 
-    func makeCoordinator() -> Coordinator { Coordinator(onPick: onPick) }
+    func makeCoordinator() -> Coordinator { Coordinator(onPick: onPick, onPickMany: onPickMany) }
 
     final class Coordinator: NSObject, UIDocumentPickerDelegate {
         let onPick: (URL) -> Void
-        init(onPick: @escaping (URL) -> Void) { self.onPick = onPick }
+        let onPickMany: (([URL]) -> Void)?
+        init(onPick: @escaping (URL) -> Void, onPickMany: (([URL]) -> Void)?) {
+            self.onPick = onPick
+            self.onPickMany = onPickMany
+        }
 
         func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-            if let u = urls.first { onPick(u) }
+            if let many = onPickMany { many(urls) }
+            else if let u = urls.first { onPick(u) }
         }
     }
 }
@@ -1553,7 +1587,7 @@ struct PhotoPicker: UIViewControllerRepresentable {
 
     func updateUIViewController(_ uiViewController: UIImagePickerController, context: Context) {}
 
-    func makeCoordinator() -> Coordinator { Coordinator(onPick: onPick) }
+    func makeCoordinator() -> Coordinator { Coordinator(onPick: onPick, onPickMany: onPickMany) }
 
     final class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
         let onPick: (UIImage) -> Void
@@ -1563,6 +1597,46 @@ struct PhotoPicker: UIViewControllerRepresentable {
                                    didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
             if let img = info[.originalImage] as? UIImage { onPick(img) }
             picker.dismiss(animated: true)
+        }
+    }
+}
+
+
+struct MultiPhotoPicker: UIViewControllerRepresentable {
+    var onPick: ([UIImage]) -> Void
+
+    func makeUIViewController(context: Context) -> PHPickerViewController {
+        var config = PHPickerConfiguration(photoLibrary: .shared())
+        config.filter = .images
+        config.selectionLimit = 9
+        let vc = PHPickerViewController(configuration: config)
+        vc.delegate = context.coordinator
+        return vc
+    }
+
+    func updateUIViewController(_ uiViewController: PHPickerViewController, context: Context) {}
+
+    func makeCoordinator() -> Coordinator { Coordinator(onPick: onPick) }
+
+    final class Coordinator: NSObject, PHPickerViewControllerDelegate {
+        let onPick: ([UIImage]) -> Void
+        init(onPick: @escaping ([UIImage]) -> Void) { self.onPick = onPick }
+
+        func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+            var imgs: [UIImage] = []
+            let group = DispatchGroup()
+            for r in results {
+                guard r.itemProvider.canLoadObject(ofClass: UIImage.self) else { continue }
+                group.enter()
+                r.itemProvider.loadObject(ofClass: UIImage.self) { obj, _ in
+                    if let img = obj as? UIImage { imgs.append(img) }
+                    group.leave()
+                }
+            }
+            group.notify(queue: .main) {
+                self.onPick(imgs)
+                picker.dismiss(animated: true)
+            }
         }
     }
 }
