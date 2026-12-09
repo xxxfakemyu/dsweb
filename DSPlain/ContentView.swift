@@ -541,11 +541,14 @@ struct EngineView: UIViewRepresentable {
       }, true);
 
       function isThinkingNode(el){
+        var my = (el.innerText || '').trim();
+        if (!my) return false;
         var p = el, i = 0;
-        while (p && i < 4){
-          var txt = (p.innerText || '').trim();
-          if (txt.indexOf('已思考') === 0 && txt.length < 2600) return true;
+        while (p && i < 3){
           p = p.parentElement; i++;
+          if (!p) break;
+          var txt = (p.innerText || '').trim();
+          if (txt.indexOf('已思考') === 0 && txt.length < my.length + 90) return true;
         }
         return false;
       }
