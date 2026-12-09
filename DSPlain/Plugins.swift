@@ -108,6 +108,7 @@ struct PluginListView: View {
                     plugins.add(name: url.deletingPathExtension().lastPathComponent, code: code)
                 }
             })
+        }
     }
 }
 
