@@ -35,7 +35,7 @@ enum ZipReader {
         var p = cdOffset
         for _ in 0..<count {
             guard p + 46 < bytes.count, u32(bytes, p) == 0x02014b50 else { break }
-            let method = u16(bytes, p + 10)
+            let method = Int(u16(bytes, p + 10))
             let compSize = Int(u32(bytes, p + 20))
             let uncompSize = Int(u32(bytes, p + 24))
             let nameLen = Int(u16(bytes, p + 28))

@@ -238,7 +238,7 @@ struct RootView: View {
 struct NativeChatView: View {
     @ObservedObject var store: ChatStore
     @State private var draft = ""
-    @State private var showPicker = false""
+    @State private var showPicker = false
     @State private var expanded = Set<String>()
     @Environment(\.colorScheme) private var scheme
 
