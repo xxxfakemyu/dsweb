@@ -521,6 +521,41 @@ struct NativeChatView: View {
     }
 
     @ViewBuilder
+    private func thinkRow(_ m: Msg) -> some View {
+        // 输出思考时全展开；答案开始输出后自动收成浅灰两行
+        let live = store.messages.last?.id == m.id
+        let open = live || expanded.contains(m.id)
+        HStack(alignment: .top) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 4) {
+                    Text(live ? "思考中…" : "思考过程")
+                        .font(theme.font(11.5).weight(.medium))
+                        .foregroundColor(Color(white: 0.5))
+                    if !live {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.16)) {
+                                if expanded.contains(m.id) { expanded.remove(m.id) } else { expanded.insert(m.id) }
+                            }
+                        } label: {
+                            Image(systemName: expanded.contains(m.id) ? "chevron.up" : "chevron.down")
+                                .font(.system(size: 9))
+                                .foregroundColor(Color(white: 0.5))
+                        }
+                    }
+                }
+                Text(m.text)
+                    .font(theme.font(12.5))
+                    .foregroundColor(Color(white: 0.52))
+                    .lineSpacing(2)
+                    .lineLimit(open ? nil : 2)
+            }
+            .padding(.leading, 4)
+            .frame(maxWidth: UIScreen.main.bounds.width * 0.84, alignment: .leading)
+            Spacer(minLength: 20)
+        }
+    }
+
+    @ViewBuilder
     private func row(_ m: Msg) -> some View {
         if m.role == 0 {
             HStack(alignment: .bottom, spacing: 5) {
@@ -544,16 +579,7 @@ struct NativeChatView: View {
                     .frame(maxWidth: UIScreen.main.bounds.width * 0.74, alignment: .trailing)
             }
         } else if m.role == 2 {
-            // 思考过程：始终以浅灰小字直接铺在对话里，不再折叠/展开
-            HStack(alignment: .top) {
-                Text(m.text)
-                    .font(theme.font(12.5))
-                    .foregroundColor(Color(white: 0.52))
-                    .lineSpacing(2)
-                    .padding(.leading, 4)
-                    .frame(maxWidth: UIScreen.main.bounds.width * 0.86, alignment: .leading)
-                Spacer(minLength: 20)
-            }
+            thinkRow(m)
         } else {
             HStack {
                 Text(m.text)
