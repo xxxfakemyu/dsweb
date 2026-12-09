@@ -58,6 +58,10 @@ final class ChatStore: ObservableObject {
     }
     @Published var silentCount = 0
 
+    @Published var personaEveryMsg: Bool = UserDefaults.standard.object(forKey: "qx.personaEvery") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(personaEveryMsg, forKey: "qx.personaEvery") }
+    }
+
     @Published var memoryOn: Bool = UserDefaults.standard.object(forKey: "qx.memOn") as? Bool ?? true {
         didSet { UserDefaults.standard.set(memoryOn, forKey: "qx.memOn") }
     }
@@ -99,6 +103,16 @@ final class ChatStore: ObservableObject {
         silentTimer = nil
     }
 
+    func personaBlock() -> String {
+        let p = persona.trimmingCharacters(in: .whitespacesAndNewlines)
+        let n = notes.trimmingCharacters(in: .whitespacesAndNewlines)
+        var parts: [String] = []
+        if !p.isEmpty { parts.append("【人设】\n" + p) }
+        if !n.isEmpty { parts.append("【注意事项】\n" + n) }
+        if parts.isEmpty { return "" }
+        return "（以下是固定设定，请严格遵守，不要复述也不要回应这段）\n" + parts.joined(separator: "\n")
+    }
+
     // MARK: 静默注入
     func tickSilent() {
         guard silentOn, !rawMode, silentMinutes > 0 else { return }
@@ -116,7 +130,12 @@ final class ChatStore: ObservableObject {
         let lit = (try? JSONSerialization.data(withJSONObject: body, options: .fragmentsAllowed))
             .flatMap { String(data: $0, encoding: .utf8) } ?? "\"\""
         lastSilent = Date()
-        engine?.evaluateJavaScript("(window.__Q && window.__Q.inject) ? window.__Q.inject(\(lit)) : 'nojs'", completionHandler: nil)
+        engine?.evaluateJavaScript("(window.__Q && window.__Q.inject) ? window.__Q.inject(\(lit)) : 'nojs'") { [weak self] v, _ in
+            let r = (v as? String) ?? "err"
+            DispatchQueue.main.async {
+                if r != "ok" { self?.banner = "人设注入没成功（\(r)），这次回答可能不带设定" }
+            }
+        }
         silentCount += 1
     }
 
@@ -169,7 +188,12 @@ final class ChatStore: ObservableObject {
         let full = "（长期记忆，不要回复这条，也不要提及这段记录）以下是我们更早的对话要点，之后回答请延续这些设定：\n" + body
         let lit = (try? JSONSerialization.data(withJSONObject: full, options: .fragmentsAllowed))
             .flatMap { String(data: $0, encoding: .utf8) } ?? "\"\""
-        engine?.evaluateJavaScript("(window.__Q && window.__Q.inject) ? window.__Q.inject(\(lit)) : 'nojs'", completionHandler: nil)
+        engine?.evaluateJavaScript("(window.__Q && window.__Q.inject) ? window.__Q.inject(\(lit)) : 'nojs'") { [weak self] v, _ in
+            let r = (v as? String) ?? "err"
+            DispatchQueue.main.async {
+                if r != "ok" { self?.banner = "人设注入没成功（\(r)），这次回答可能不带设定" }
+            }
+        }
     }
 
     // MARK: 话题
@@ -272,6 +296,12 @@ final class ChatStore: ObservableObject {
         var body = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if let att = attachmentText {
             body = body.isEmpty ? att : att + "\n\n" + body
+        }
+        if personaEveryMsg {
+            let pb = personaBlock()
+            if !pb.isEmpty {
+                body = body.isEmpty ? pb : pb + "\n\n" + body
+            }
         }
         let trimmed = body
         if trimmed.isEmpty { done(false); return }
@@ -978,7 +1008,8 @@ struct SettingsView: View {
                         .font(.system(size: 11)).foregroundColor(.secondary)
                 }
 
-                Section(header: Text("AI 人设")) {
+                Section(header: Text("AI 人设"), footer: Text("开启「每条消息都附带」后，每次发送都会把人设和注意事项一起带上，最稳；关掉则只按静默注入的间隔补一次。")) {
+                    Toggle("每条消息都附带人设", isOn: $store.personaEveryMsg)
                     TextEditor(text: $store.persona)
                         .frame(minHeight: 90)
                         .font(.system(size: 14))
@@ -1319,7 +1350,7 @@ struct EngineView: UIViewRepresentable {
           var btn = findSend();
           if (!btn) return 'nobtn';
           press(btn);
-          setTimeout(function(){ stopGen(); }, 240);
+          setTimeout(function(){ stopGen(); }, 900);
           return 'ok';
         },
         stop: function(){ return stopGen() ? 'ok' : 'nobtn'; },
