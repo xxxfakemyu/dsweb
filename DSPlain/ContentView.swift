@@ -136,11 +136,13 @@ struct WebView: UIViewRepresentable {
 
       var DARK = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
       var P = DARK ? {
-        page: '#111111', bar: '#1A1A1A', mine: '#2E7D54', other: '#2C2C2C',
-        input: '#2C2C2C', composer: '#1A1A1A', text: '#E8E8E8', dot: '#2A2A2A'
+        page: '#111111', bar: '#1A1A1A', mine: '#2E7D54', other: '#1F1F1F',
+        input: '#2C2C2C', bar2: '#141414', text: '#E8E8E8', hairline: '#2A2A2A',
+        hint: '#8A8A8A', code: '#242424', mineText: '#FFFFFF'
       } : {
         page: '#EDEDED', bar: '#EDEDED', mine: '#95EC69', other: '#FFFFFF',
-        input: '#FFFFFF', composer: '#F7F7F7', text: '#111111', dot: '#DCDCDC'
+        input: '#FFFFFF', bar2: '#F7F7F7', text: '#111111', hairline: '#E2E2E2',
+        hint: '#B2B2B2', code: '#F0F0F0', mineText: '#111111'
       };
 
       function set(el, k, v){
@@ -156,11 +158,21 @@ struct WebView: UIViewRepresentable {
         st.id = 'qx5-css';
         st.textContent = [
           'html,body{background:' + P.page + ' !important;}',
-          'body{-webkit-text-size-adjust:100%;}',
-          'textarea{background:' + P.input + ' !important;color:' + P.text + ' !important;border-radius:14px !important;padding:9px 12px !important;border:none !important;font-size:15px !important;}',
-          '.ds-markdown{background:' + P.other + ' !important;color:' + P.text + ' !important;border-radius:14px !important;padding:10px 12px !important;margin:6px 0 !important;max-width:84% !important;font-size:15px !important;line-height:1.6 !important;}',
+          'body{-webkit-text-size-adjust:100%;-webkit-font-smoothing:antialiased;}',
+          '*,*::before,*::after{transition:background-color .18s ease,color .18s ease,border-radius .18s ease,box-shadow .18s ease;}',
+          'textarea{background:' + P.input + ' !important;color:' + P.text + ' !important;'
+            + 'border-radius:8px !important;padding:11px 14px !important;border:none !important;'
+            + 'font-size:16px !important;line-height:1.45 !important;min-height:44px !important;'
+            + 'box-shadow:none !important;outline:none !important;}',
+          'textarea::placeholder{color:' + P.hint + ' !important;}',
+          '.ds-markdown{background:' + P.other + ' !important;color:' + P.text + ' !important;'
+            + 'border-radius:10px !important;padding:11px 13px !important;margin:7px 0 !important;'
+            + 'max-width:78% !important;font-size:15.5px !important;line-height:1.62 !important;'
+            + 'box-shadow:0 0.5px 0 ' + P.hairline + ' !important;'
+            + 'animation:qxIn .24s cubic-bezier(.22,.9,.32,1) both;}',
           '.ds-markdown *{color:' + P.text + ' !important;}',
-          '.ds-markdown code{background:' + (DARK ? '#242424' : '#F0F0F0') + ' !important;}',
+          '.ds-markdown code{background:' + P.code + ' !important;border-radius:4px !important;padding:1px 4px !important;}',
+          '@keyframes qxIn{from{opacity:0;transform:translateY(8px) scale(.985);}to{opacity:1;transform:none;}}',
           '::-webkit-scrollbar{display:none;}'
         ].join('\n');
         document.head.appendChild(st);
@@ -231,12 +243,34 @@ struct WebView: UIViewRepresentable {
         composerEl = findComposer();
         if (!composerEl) return;
         setMany(composerEl, {
-          'background-color': P.composer,
+          'background-color': P.bar2,
           'background-image': 'none',
           '-webkit-backdrop-filter': 'none',
           'backdrop-filter': 'none',
-          'border-top': '0.5px solid ' + P.dot
+          'border-radius': '0px',
+          'box-shadow': 'none',
+          'border': 'none',
+          'border-top': '0.5px solid ' + P.hairline,
+          'padding': '6px 10px 4px'
         });
+      }
+
+      /* ---------- 页面底色 ---------- */
+      function paintPage(){
+        try{
+          var md = document.querySelector('.ds-markdown');
+          var node = md;
+          for (var i = 0; i < 8 && node; i++){
+            node = node.parentElement;
+            if (!node || node === document.body) break;
+            var r = rect(node);
+            if (!r) continue;
+            if (r.width >= innerWidth * 0.94 && r.height >= innerHeight * 0.5){
+              set(node, 'background-color', P.page);
+              set(node, 'background-image', 'none');
+            }
+          }
+        }catch(e){}
       }
 
       /* ---------- 气泡 ---------- */
@@ -256,7 +290,8 @@ struct WebView: UIViewRepresentable {
           if (!bg || bg === 'rgba(0, 0, 0, 0)' || bg === 'transparent') continue;
           if (r.left + r.width / 2 < w * 0.5) continue;
           set(el, 'background-color', P.mine);
-          set(el, 'color', DARK ? '#FFFFFF' : '#111111');
+          set(el, 'color', P.mineText);
+          set(el, 'border-radius', '10px');
         }
       }
 
@@ -402,12 +437,13 @@ struct WebView: UIViewRepresentable {
 
       document.addEventListener('keydown', onKey, true);
 
-      window.__qx5ref = function(){ hideHeader(); paintComposer(); paintOwnBubbles(); };
+      window.__qx5ref = function(){ hideHeader(); paintPage(); paintComposer(); paintOwnBubbles(); };
 
       var tries = 0;
       (function tick(){
         tries++;
         hideHeader();
+        paintPage();
         paintComposer();
         paintOwnBubbles();
         if (tries < 40) setTimeout(tick, 600);
@@ -417,7 +453,7 @@ struct WebView: UIViewRepresentable {
       try{
         var mo = new MutationObserver(function(){
           clearTimeout(pending);
-          pending = setTimeout(function(){ hideHeader(); paintComposer(); paintOwnBubbles(); }, 350);
+          pending = setTimeout(function(){ hideHeader(); paintPage(); paintComposer(); paintOwnBubbles(); }, 350);
         });
         mo.observe(document.body, {childList:true, subtree:true});
       }catch(e){}
