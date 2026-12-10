@@ -71,6 +71,7 @@ final class ChatStore: ObservableObject {
         didSet { UserDefaults.standard.set(humanStyleOn, forKey: "qx.humanStyle") }
     }
     @Published var typing = false
+    @Published var pendingText: String?
     @Published var splitSend: Bool = UserDefaults.standard.object(forKey: "qx.splitSend") as? Bool ?? false {
         didSet { UserDefaults.standard.set(splitSend, forKey: "qx.splitSend") }
     }
@@ -273,6 +274,15 @@ final class ChatStore: ObservableObject {
                 }
             }
 
+            if let p = self.pendingText {
+                let tail = String(p.suffix(24))
+                if items.contains(where: { $0.role == 0 && $0.text.hasSuffix(tail) }) {
+                    self.pendingText = nil
+                } else {
+                    items.append(Msg(id: "pending", role: 0, text: p))
+                }
+            }
+
             let sig = items.map { "\($0.role)|\($0.text.count)|\($0.text.prefix(24))" }.joined(separator: "§")
             if sig != self.lastSig {
                 self.lastSig = sig
@@ -408,6 +418,7 @@ final class ChatStore: ObservableObject {
         }
         let trimmed = body
         if trimmed.isEmpty { done(false); return }
+        pendingText = msgText
         let lit = (try? JSONSerialization.data(withJSONObject: trimmed, options: .fragmentsAllowed))
             .flatMap { String(data: $0, encoding: .utf8) } ?? "\"\""
         let code = "(window.__Q && window.__Q.send) ? window.__Q.send(\(lit)) : 'nojs'"
@@ -1352,7 +1363,7 @@ struct EngineView: UIViewRepresentable {
         var seen = {};
         for (var j = 0; j < divs.length; j++){
           var d = divs[j], dr = rect(d);
-          if (!dr || dr.width < 30 || dr.width > w * 0.86 || dr.height < 22) continue;
+          if (!dr || dr.width < 30 || dr.width > w * 0.96 || dr.height < 18) continue;
           var cs = getComputedStyle(d);
           if (parseFloat(cs.borderTopLeftRadius || '0') < 6) continue;
           var bg = cs.backgroundColor;
@@ -1495,7 +1506,11 @@ struct EngineView: UIViewRepresentable {
           var btn = findSend();
           if (!btn) return 'nobtn';
           press(btn);
-          setTimeout(function(){ stopGen(); }, 900);
+          setTimeout(function(){
+            var ta = document.querySelector('textarea');
+            if (ta && ta.value && ta.value.length > 0) { var b2 = findSend(); if (b2) press(b2); }
+          }, 700);
+          setTimeout(function(){ stopGen(); }, 1200);
           return 'ok';
         },
         stop: function(){ return stopGen() ? 'ok' : 'nobtn'; },
